@@ -1,0 +1,63 @@
+name: Browser checks
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, devel]
+  pull_request:
+    branches: [main, devel]
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            suffix: ''
+          - os: windows-latest
+            suffix: .exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Locate the Windows shader compiler
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\fxc.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$fxc) { throw 'Windows SDK shader compiler fxc.exe was not found' }
+          "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          workspaces: |
+            remuda-browser/gui -> target
+            remuda-browser/tui -> target
+          env-vars: GPUI_FXC_PATH
+          cache-bin: false
+      - name: Prepare fixtures from the locked Node revision
+        shell: bash
+        run: bash scripts/prepare-browser-tests.sh
+      - name: Verify shared Browser behavior on macOS
+        if: runner.os == 'macOS'
+        run: cargo test --locked --manifest-path remuda-browser/gui/Cargo.toml --lib -- --test-threads=1
+      - name: Verify shared Browser behavior on Windows
+        if: runner.os == 'Windows'
+        run: >-
+          cargo test --locked --manifest-path remuda-browser/gui/Cargo.toml --lib
+          -- --test-threads=1
+          workspace::worker::windows_tests
+          session_sidebar_scrolls_without_scrolling_the_terminal
+          session_inbox_menu_reads_another_session_and_back_keeps_the_terminal_draft
+          drive_and_bus_open_the_same_reader_across_layouts
+          line_input::tests
+      - name: Verify standalone launchers
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --manifest-path remuda-browser/gui/Cargo.toml --bin remuda-gui
+          cargo build --locked --manifest-path remuda-browser/tui/Cargo.toml --bin remuda-tui
+          remuda-browser/gui/target/debug/remuda-gui${{ matrix.suffix }} --internal-build-id
+          remuda-browser/tui/target/debug/remuda-tui${{ matrix.suffix }} --version

@@ -1,0 +1,70 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 29d68a2..84f63dc 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -53 +53 @@ media_session = []
+-offscreen = ["gpui_wgpu/offscreen", "dep:image"]
++offscreen = ["dep:image"]
+@@ -71 +71 @@ image        = { version = "0.25", default-features = false, optional = true }
+-gpui = { package = "gpui-pre", version = "=0.3.10", default-features = false }
++gpui = { package = "gpui-pre", version = "=0.3.16", default-features = false }
+@@ -94 +94 @@ libc = "=0.2.189"
+-gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.10", features = ["font-kit"] }
++gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.16", features = ["font-kit"] }
+@@ -125 +125 @@ android_logger = "0.15"
+-gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.10" }
++gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.16" }
+@@ -137 +137 @@ uuid       = { version = "1", features = ["v5"] }
+-gpui = { package = "gpui-pre", version = "=0.3.10", default-features = false, features = ["test-support"] }
++gpui = { package = "gpui-pre", version = "=0.3.16", default-features = false, features = ["test-support"] }
+@@ -127,2 +127,2 @@ android_logger = "0.15"
+-# TalkBack: exposes GPUI's AccessKit tree (accesskit 0.24, as gpui-pre).
+-accesskit_android = "0.7.5"
++# TalkBack exposes GPUI's AccessKit 0.25 tree.
++accesskit_android = "0.9"
+diff --git a/src/android/window.rs b/src/android/window.rs
+index b602f37..6110999 100644
+--- a/src/android/window.rs
++++ b/src/android/window.rs
+@@ -1340 +1340 @@ impl AndroidWindow {
+-        let context = Self::create_context(raw, backends).map_err(|error| FreshRendererError {
++        let context = Self::create_context(raw, backends, &config).map_err(|error| FreshRendererError {
+@@ -1385,0 +1386 @@ impl AndroidWindow {
++        config: &WgpuSurfaceConfig,
+@@ -1405 +1406 @@ impl AndroidWindow {
+-        gpui_wgpu::WgpuContext::new(instance, &surface, None)
++        gpui_wgpu::WgpuContext::new(instance, &surface, config, None)
+@@ -1697,4 +1697,6 @@ impl PlatformWindow for AndroidPlatformWindow {
+-                            // Apply any last IME update to the old input before a tap can
+-                            // change focus. A new native session rejects late IME callbacks.
++                            // Keep composition when interacting outside the focused editor.
++                            // A gesture in the editor can reposition the caret under the IME.
+                             super::text_input::drain(&input_handler, &mut callback);
+-                            super::text_input::finish_composition(&input_handler);
++                            if tap_hits_focused_input(&input_handler, touch.position) {
++                                super::text_input::finish_composition(&input_handler);
++                            }
+@@ -2163,4 +2166,13 @@ impl PlatformAtlas for FallbackAtlas {
+     fn remove(&self, key: &AtlasKey) {
+         self.state.lock().tiles.remove(key);
+     }
++
++    fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool) {
++        self.state.lock().tiles.retain(|key, _| !predicate(key));
++    }
++
++    fn texture_bytes(&self, _texture_id: gpui::AtlasTextureId) -> usize {
++        // The fallback atlas stores tile metadata without allocating textures.
++        0
++    }
+ }
+diff --git a/src/android/platform.rs b/src/android/platform.rs
+--- a/src/android/platform.rs
++++ b/src/android/platform.rs
+@@ -1068,3 +1068,5 @@ impl AndroidPlatform {
+     pub fn flush_main_thread_tasks(&self) {
+-        self.state.lock().dispatcher.flush_main_thread_tasks();
++        // Foreground tasks can call back into the Android platform.
++        let dispatcher = self.state.lock().dispatcher.clone();
++        dispatcher.flush_main_thread_tasks();
+     }

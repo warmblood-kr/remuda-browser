@@ -1,0 +1,16 @@
+[package]
+name = "remuda-tui"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+rust-version = "1.95"
+
+[dependencies]
+remuda = { package = "remuda-node", git = "https://github.com/warmblood-kr/remuda.git", rev = "b1e502313f48d8aaabccd89f2fdcba54dfd01432" }
+remuda-client-core = { git = "https://github.com/warmblood-kr/remuda.git", rev = "b1e502313f48d8aaabccd89f2fdcba54dfd01432" }
+
+[workspace]
+
+[patch.crates-io]
+portable-pty = { git = "https://github.com/warmblood-kr/remuda.git", rev = "b1e502313f48d8aaabccd89f2fdcba54dfd01432" }

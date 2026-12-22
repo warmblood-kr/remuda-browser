@@ -1,0 +1,88 @@
+[package]
+name = "remuda-browser"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+
+[[bin]]
+name = "remuda-gui"
+path = "src/main.rs"
+
+[workspace]
+[dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.16", default-features = false }
+gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-pre", "assets"] }
+libc = "0.2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+raw-window-handle = "0.6"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
+png = "0.18"
+base64 = "0.22"
+async-channel = "2"
+async-lock = "3"
+flate2 = "1.1"
+getrandom = "0.3"
+pulldown-cmark = { version = "=0.13.6", default-features = false, features = ["html"] }
+scraper = { version = "=0.29.0", default-features = false }
+url = "2.5"
+smallvec = "1"
+tempfile = "3"
+remuda-core = { git = "https://github.com/warmblood-kr/remuda.git", rev = "b1e502313f48d8aaabccd89f2fdcba54dfd01432" }
+remuda-client-core = { git = "https://github.com/warmblood-kr/remuda.git", rev = "b1e502313f48d8aaabccd89f2fdcba54dfd01432" }
+remuda = { package = "remuda-node", git = "https://github.com/warmblood-kr/remuda.git", rev = "b1e502313f48d8aaabccd89f2fdcba54dfd01432" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+unicode-segmentation = "1"
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "NSAlert", "NSApplication", "NSButton", "NSControl", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem",
+    "NSResponder", "NSRunningApplication", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView",
+    "NSScreen", "NSWindow", "objc2-core-foundation",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSData", "NSString", "NSTimer"] }
+[target.'cfg(windows)'.dependencies]
+clipboard-win = "5.4"
+webview2-com = "0.39"
+windows-core = "0.62"
+windows = { version = "0.62", features = [
+    "Win32_Foundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem",
+] }
+winrt-notification = { package = "tauri-winrt-notification", version = "=0.8.1" }
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_Registry",
+    "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+] }
+[dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.16", default-features = false, features = ["test-support"] }
+gpui-kit = { version = "=0.13.0", default-features = false, features = ["test-support", "component"] }
+[patch.crates-io]
+portable-pty = { git = "https://github.com/warmblood-kr/remuda.git", rev = "b1e502313f48d8aaabccd89f2fdcba54dfd01432" }
+
+[build-dependencies]
+cc = "1"
+embed-resource = "3.0.12"
+
+[target.'cfg(any(target_os = "macos", windows, target_os = "ios"))'.dependencies]
+gpui-webview = "=0.13.0"
+wry = "0.57.3"
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+qrcodegen = "=1.8.0"
+
+[target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
+gpui-kit = { version = "=0.13.0", default-features = false, features = ["component"] }
+zeroize = "1"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+gpui-platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false }
+security-framework = "3.7"
+objc2 = "0.6"
+objc2-core-foundation = "0.3"
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSString"] }
+objc2-ui-kit = { version = "0.3", default-features = false, features = [
+    "UIAccessibility", "UIView", "UILayoutGuide", "UIKeyboardLayoutGuide", "UITrackingLayoutGuide",
+    "UIPrintFormatter", "UIPrintInfo", "UIPrintInteractionController", "block2",
+] }

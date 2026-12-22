@@ -1,0 +1,36 @@
+--- a/src/input/editor/display_map/text_wrapper.rs
++++ b/src/input/editor/display_map/text_wrapper.rs
+@@ -389,12 +389,12 @@
+ /// What a rewrap keeps from the previous wrap.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ enum Reuse {
+-    /// The text, font, tab stops or inline metrics changed, so every line is remeasured.
++    /// Discard previous measurements and remeasure the affected lines.
+     Nothing,
+     /// Only the width changed: measurements are kept, and every line that keeps its breaks at
+     /// the new width keeps its rows. Covers the whole text.
+     Widths,
+-    /// Only the width changed and `range` covers lines whose breaks change: measurements are kept.
++    /// Rewrap the affected lines, retaining exact substring widths under the same font and tab stops.
+     Measurements,
+ }
+
+@@ -806,7 +806,8 @@
+         new_text: &Rope,
+         cx: &mut App,
+     ) {
+-        self.update_wrapped(changed_text, range, new_text, Reuse::Nothing, cx);
++        // Text edits can change the breaks but leave exact substring widths valid.
++        self.update_wrapped(changed_text, range, new_text, Reuse::Measurements, cx);
+     }
+
+     fn update_wrapped(
+@@ -1345,7 +1346,7 @@
+     ///
+     /// If the `text` is the same as the current text, do nothing.
+     fn update_all(&mut self, text: &Rope, cx: &mut App) {
+-        self.update(text, &(0..text.len()), &text, cx);
++        self.update_wrapped(text, &(0..text.len()), text, Reuse::Nothing, cx);
+     }
+
+     /// Return display point (with soft wrap) from the given byte offset in the text.
