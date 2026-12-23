@@ -2594,7 +2594,11 @@ impl Browser {
                 let generation = tab.generation;
                 let selected = index == self.document_index;
                 let title = tab.document.media.title.clone();
-                let full_name = format!("{}\n{}", title, tab.document.uri);
+                let mut full_name = format!("{}\n{}", title, tab.document.uri);
+                if let Some(node) = &tab.document.source_node {
+                    full_name.push('\n');
+                    full_name.push_str(node);
+                }
                 let close_label = format!("Close {title}");
                 let native_top = self.document_native_top.clone();
                 let label = if tab.unseen() {
@@ -2838,8 +2842,8 @@ impl Browser {
             let painted = tab.painted.clone();
             gpui::canvas(
                 |_, _, _| (),
-                move |bounds, _, _, app| {
-                    if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
+                move |bounds, _, window, app| {
+                    if !bounds.intersect(&window.content_mask().bounds).is_empty() {
                         let _ = view.update(app, |this, _| {
                             this.acknowledge_document(generation, &painted)
                         });
@@ -3418,13 +3422,7 @@ impl DocumentSource for DocumentAccess {
         if self.client.is_some() {
             return Ok(Vec::new());
         }
-        let operation = remuda_core::protocol::WorkspaceDocumentOp::Peers;
-        match self.connection.workspace_request(operation)? {
-            Reply::WorkspacePeers(peers) => Ok(peers),
-            _ => Err(std::io::Error::other(
-                "workspace document peers unavailable",
-            )),
-        }
+        wire::peers(|operation| self.connection.workspace_request(operation))
     }
 
     fn peer(&self, fingerprint: String) -> Option<Self> {
@@ -3619,10 +3617,15 @@ fn decode_document_at(
         browser_media::Document::without_preview(document_filename(&uri), reason)
     });
     let original: Arc<[u8]> = Arc::from(bytes);
+    // The same Drive URI can resolve to different content on different nodes.
+    let source_node = request
+        .as_ref()
+        .and_then(|request| request.origin.as_ref())
+        .map(|origin| origin.node.clone());
     Document {
         uri,
         fragment: None,
-        source_node: None,
+        source_node,
         revision,
         media,
         original,
@@ -4034,13 +4037,23 @@ mod tests {
     #[gpui::test]
     #[ignore = "launched by the isolated session workdir Browser acceptance"]
     fn daemonless_workdir_receipt_acceptance(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::widgets::init_kit);
         let workspace = crate::connection::ssh::SshWorkspace::connect("fixture").unwrap();
         let client = Client::from_env().unwrap().unwrap();
         let (view, cx) = cx.add_window_view(|window, cx| {
             let focus = cx.focus_handle();
             focus.focus(window, cx);
-            Browser::ssh(workspace, Some(client), focus, cx)
+            let browser = Browser::ssh(workspace, Some(client), focus, cx);
+            // GPUI's test window can paint the Reader but does not host a visible OS WebView.
+            #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
+            let browser = {
+                let mut browser = browser;
+                browser.native_source = None;
+                browser
+            };
+            browser
         });
+        cx.simulate_resize(gpui::size(px(1000.), px(650.)));
         let end = Instant::now() + Duration::from_secs(40);
         while Instant::now() < end {
             cx.background_executor
@@ -4065,6 +4078,76 @@ mod tests {
             request,
         )
         .unwrap()
+    }
+
+    #[gpui::test]
+    fn multi_origin_documents_keep_their_own_tabs_and_paint_receipts(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use remuda_core::protocol::BrowserDocumentOrigin;
+
+        cx.update(crate::widgets::init_kit);
+        let (loaded, documents) = mpsc::sync_channel(1);
+        let (displayed, receipts) = mpsc::channel();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut browser = Browser::new(
+                String::new(),
+                DocumentAccess::new(DeliveryConnection::Unsupported, None),
+                None,
+                Screen::default(),
+                cx.focus_handle(),
+                cx,
+            );
+            browser.documents = documents;
+            browser.displayed = displayed;
+            browser.maximized = Some(Content::Terminal);
+            browser
+        });
+        cx.simulate_resize(gpui::size(px(600.), px(500.)));
+        let publication = |node: &str| DocumentRequest {
+            id: "same-id".into(),
+            uri: "remuda:///pilot/plan.md".into(),
+            origin: Some(BrowserDocumentOrigin {
+                node: node.into(),
+                session: "publisher".into(),
+                instance_id: "publisher-instance".into(),
+            }),
+        };
+        let alpha = publication("alpha");
+        let beta = publication("beta");
+        for (request, title) in [(&alpha, "Alpha's plan"), (&beta, "Beta's plan")] {
+            let doc = read(
+                |_| Ok(format!("# {title}\n").into_bytes()),
+                request.uri.clone(),
+                Some(request.clone()),
+            )
+            .unwrap();
+            loaded.send(doc).unwrap();
+            view.update_in(cx, |browser, window, cx| browser.tick(window, cx));
+            assert!(
+                receipts.try_recv().is_err(),
+                "hidden document has no paint receipt"
+            );
+        }
+        view.update_in(cx, |browser, window, cx| {
+            assert_eq!(browser.document_tabs.len(), 2);
+            browser.switch_document_tab(1, cx);
+            browser.select_document(window, cx);
+            cx.notify();
+        });
+        assert!(cx.debug_bounds("browser-document-body").is_some());
+        assert_eq!(receipts.try_recv().unwrap(), (beta, Outcome::Displayed));
+        assert!(receipts.try_recv().is_err());
+        view.update_in(cx, |browser, _, cx| {
+            browser.switch_document_tab(0, cx);
+            assert_eq!(
+                browser.document_tab().unwrap().document.media.title,
+                "Alpha's plan"
+            );
+            cx.notify();
+        });
+        assert_eq!(receipts.try_recv().unwrap(), (alpha, Outcome::Displayed));
+        assert!(receipts.try_recv().is_err());
     }
 
     #[test]
