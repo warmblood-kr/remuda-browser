@@ -7,18 +7,18 @@ pub(super) use panel::Placement;
 
 use super::{catalog::CatalogState, session_tree, LocalGui};
 use gpui::{Context, Window};
+use remuda_client_core::attention::{self, Observations};
 use remuda_client_core::inbox::{
     ConversationSources, Coverage, Inbox, InboxSource, ReplyCursor, WorkspaceInboxOp,
     WorkspaceReplyEvents,
 };
-#[cfg(not(target_os = "android"))]
-use remuda_core::protocol::Request;
 use remuda_core::{
     protocol::Response,
     workspace::events::{AttentionReason, Event, Kind, Page},
     workspace::inbox::InboxOp,
 };
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     io,
     sync::{mpsc, Arc},
@@ -43,15 +43,7 @@ pub(super) enum Connection {
 impl Connection {
     fn poll(&self, source: Option<&str>, after: Option<&str>) -> Option<Page> {
         #[cfg(not(target_os = "android"))]
-        let request = match source {
-            Some(peer) => Request::WorkspacePeerEvents {
-                peer: peer.into(),
-                after: after.map(str::to_owned),
-            },
-            None => Request::WorkspaceEvents {
-                after: after.map(str::to_owned),
-            },
-        };
+        let request = attention::request(source, after);
         let result = match self {
             #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
             Self::Local => remuda_client_core::local::request_with_timeout(
@@ -65,10 +57,7 @@ impl Connection {
             #[cfg(any(target_os = "ios", target_os = "android"))]
             Self::Paired(connection) => connection.workspace_events(source, after),
         };
-        match result.ok()? {
-            Response::WorkspaceEvents(page) => Some(*page),
-            _ => None,
-        }
+        attention::decode(result)
     }
 
     fn sources(&self, catalog: &CatalogState) -> Vec<Option<String>> {
@@ -113,8 +102,28 @@ enum Destination {
     Chat(InboxSource),
 }
 
+impl Destination {
+    fn view_id<'a>(&self, wire_id: &'a str) -> Cow<'a, str> {
+        match self {
+            Self::Session(Some(node)) => {
+                Cow::Owned(format!("peer:{}:{node}:{wire_id}", node.len()))
+            }
+            _ => Cow::Borrowed(wire_id),
+        }
+    }
+}
+
+struct AttentionPage {
+    source: Option<String>,
+    page: Page,
+    requested_at: Instant,
+}
+
+fn poll_due(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|last| now.duration_since(last) >= MIN_INTERVAL)
+}
+
 enum Update {
-    Sessions(Option<String>, Page),
     Chat(InboxSource, ReplyPage),
     Mailboxes(Vec<InboxSource>),
     MailContinuation(Vec<String>),
@@ -202,14 +211,14 @@ pub(super) struct Notifications {
     inbox: Option<Arc<dyn Inbox>>,
     active: Option<mpsc::Receiver<Update>>,
     last_poll: Option<Instant>,
-    cursors: HashMap<Option<String>, Option<String>>,
+    attention: Observations,
+    attention_reads: Option<mpsc::Receiver<AttentionPage>>,
+    last_attention_poll: Option<Instant>,
     mailboxes: Vec<InboxSource>,
     next_discovery: Option<Instant>,
     mail_cursors: HashMap<String, u64>,
     mail_deferred: Vec<String>,
     history: VecDeque<(Destination, Event)>,
-    pending: HashMap<Option<String>, HashSet<String>>,
-    observed: HashMap<Option<String>, Instant>,
     unread: HashSet<(String, String)>,
     unread_notices: HashSet<String>,
     reply_open: Option<String>,
@@ -234,12 +243,9 @@ impl Notifications {
         catalog: &CatalogState,
         platform: crate::platform::WorkspacePlatform,
     ) -> bool {
-        let mut changed = false;
+        let mut changed = self.tick_attention(catalog, platform);
         while let Some(active) = &self.active {
             match active.try_recv() {
-                Ok(Update::Sessions(node, page)) => {
-                    changed |= self.reconcile_waits(node, page, platform);
-                }
                 Ok(Update::Chat(source, page)) => {
                     let live = self
                         .mail_cursors
@@ -265,33 +271,118 @@ impl Notifications {
         changed
     }
 
-    fn reconcile_waits(
+    fn tick_attention(
         &mut self,
-        node: Option<String>,
-        mut page: Page,
+        catalog: &CatalogState,
         platform: crate::platform::WorkspacePlatform,
     ) -> bool {
-        page.active.append(&mut page.sign_in);
-        self.cursors.insert(node.clone(), page.cursor);
-        self.observed.insert(node.clone(), Instant::now());
-        let next: HashSet<_> = page.active.iter().map(|event| event.id.clone()).collect();
-        let previous = self
-            .pending
-            .insert(node.clone(), next.clone())
-            .unwrap_or_default();
-        let changed = previous != next;
-        let destination = Destination::Session(node);
-        let active = self.accept(destination.clone(), page.active, page.continuous, platform);
+        let Some(connection) = &self.connection else {
+            return false;
+        };
+        let sources = connection.sources(catalog);
+        let mut changed = self
+            .attention
+            .hide_unlisted(|source| sources.contains(source));
+        while let Some(active) = &self.attention_reads {
+            match active.try_recv() {
+                Ok(update) if sources.contains(&update.source) => {
+                    changed |= self.accept_attention(update, platform);
+                }
+                Ok(_) => {}
+                Err(mpsc::TryRecvError::Empty) => return changed,
+                Err(mpsc::TryRecvError::Disconnected) => self.attention_reads = None,
+            }
+        }
+        self.poll_attention(sources);
+        changed
+    }
+
+    #[cfg(test)]
+    fn reconcile_waits(
+        &mut self,
+        source: Option<String>,
+        page: Page,
+        platform: crate::platform::WorkspacePlatform,
+    ) -> bool {
+        self.accept_attention(
+            AttentionPage {
+                source,
+                page,
+                requested_at: Instant::now(),
+            },
+            platform,
+        )
+    }
+
+    fn accept_attention(
+        &mut self,
+        update: AttentionPage,
+        platform: crate::platform::WorkspacePlatform,
+    ) -> bool {
+        let AttentionPage {
+            source,
+            page,
+            requested_at,
+        } = update;
+        let Some(changed) = self.attention.accept(source.clone(), &page, requested_at) else {
+            return false;
+        };
+        let destination = Destination::Session(source);
+        let active = self.accept(
+            destination.clone(),
+            page.active.into_iter().chain(page.sign_in),
+            page.continuous,
+            platform,
+        );
         let history = self.accept(destination.clone(), page.recent, false, platform);
         let notices = self.accept(destination, page.notices, page.continuous, platform);
         changed || active || history || notices
     }
 
+    fn poll_attention(&mut self, sources: Vec<Option<String>>) {
+        let now = Instant::now();
+        if sources.is_empty() || !poll_due(self.last_attention_poll, now) {
+            return;
+        }
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        let requests: Vec<_> = sources
+            .into_iter()
+            .map(|source| {
+                let after = self.attention.cursor(&source).map(str::to_owned);
+                (source, after)
+            })
+            .collect();
+        let (sender, receiver) = mpsc::channel();
+        self.last_attention_poll = Some(now);
+        self.attention_reads = Some(receiver);
+        std::thread::spawn(move || {
+            for batch in requests.chunks(4) {
+                std::thread::scope(|workers| {
+                    for (source, after) in batch {
+                        let connection = &connection;
+                        let sender = &sender;
+                        workers.spawn(move || {
+                            let requested_at = Instant::now();
+                            if let Some(page) = connection.poll(source.as_deref(), after.as_deref())
+                            {
+                                let _ = sender.send(AttentionPage {
+                                    source: source.clone(),
+                                    page,
+                                    requested_at,
+                                });
+                            }
+                        });
+                    }
+                });
+            }
+        });
+    }
+
     fn is_pending(&self, source: &Destination, id: &str) -> bool {
         match source {
-            Destination::Session(node) => {
-                self.pending.get(node).is_some_and(|ids| ids.contains(id))
-            }
+            Destination::Session(node) => self.attention.pending(node, id),
             Destination::Chat(source) => self
                 .unread
                 .contains(&(source.destination().into(), id.into())),
@@ -299,9 +390,7 @@ impl Notifications {
     }
 
     fn badge_count(&self) -> usize {
-        self.pending.values().map(HashSet::len).sum::<usize>()
-            + self.unread.len()
-            + self.unread_notices.len()
+        self.attention.pending_count() + self.unread.len() + self.unread_notices.len()
     }
 
     fn accept(
@@ -330,9 +419,10 @@ impl Notifications {
                 continue;
             }
             if live && now.saturating_sub(event.unix_seconds) <= NATIVE_ALERT_MAX_AGE {
-                platform.notify(&event);
+                let view_id = source.view_id(&event.id);
+                platform.notify(&event, &view_id);
                 if matches!(event.kind, Kind::AutoReviewDenied { .. }) {
-                    self.unread_notices.insert(event.id.clone());
+                    self.unread_notices.insert(view_id.into_owned());
                 }
             }
             if let Destination::Chat(source) = &source {
@@ -344,10 +434,11 @@ impl Notifications {
         }
         while self.history.len() > RETAINED {
             let Some(index) = self.history.iter().position(|(origin, event)| {
-                self.reply_open.as_deref() != Some(event.id.as_str())
+                let view_id = origin.view_id(&event.id);
+                self.reply_open.as_deref() != Some(view_id.as_ref())
                     && self
                         .replies
-                        .get(&event.id)
+                        .get(view_id.as_ref())
                         .is_none_or(|draft| !draft.pending())
                     && (!matches!(origin, Destination::Session(_))
                         || !self.is_pending(origin, &event.id))
@@ -360,8 +451,9 @@ impl Notifications {
                         self.unread.remove(&(source.destination().into(), event.id));
                     }
                     Destination::Session(_) => {
-                        self.unread_notices.remove(&event.id);
-                        self.replies.remove(&event.id);
+                        let view_id = source.view_id(&event.id);
+                        self.unread_notices.remove(view_id.as_ref());
+                        self.replies.remove(view_id.as_ref());
                     }
                 }
             }
@@ -371,20 +463,9 @@ impl Notifications {
 
     fn poll(&mut self, catalog: &CatalogState) {
         let now = Instant::now();
-        let Some(connection) = self.connection.clone().filter(|_| {
-            self.last_poll
-                .is_none_or(|last| now.duration_since(last) >= MIN_INTERVAL)
-        }) else {
+        if self.connection.is_none() || !poll_due(self.last_poll, now) {
             return;
-        };
-        let sources = connection.sources(catalog);
-        let requests: Vec<_> = sources
-            .into_iter()
-            .map(|source| {
-                let after = self.cursors.get(&source).cloned().flatten();
-                (source, after)
-            })
-            .collect();
+        }
         let inbox = self.inbox.clone();
         let discover = self.next_discovery.is_none_or(|at| now >= at).then(|| {
             self.next_discovery = Some(now + Duration::from_secs(30));
@@ -402,24 +483,6 @@ impl Notifications {
         self.last_poll = Some(now);
         self.active = Some(receiver);
         std::thread::spawn(move || {
-            let session_updates = sender.clone();
-            std::thread::spawn(move || {
-                for batch in requests.chunks(4) {
-                    std::thread::scope(|workers| {
-                        for (source, after) in batch {
-                            let connection = &connection;
-                            let sender = &session_updates;
-                            workers.spawn(move || {
-                                if let Some(page) =
-                                    connection.poll(source.as_deref(), after.as_deref())
-                                {
-                                    let _ = sender.send(Update::Sessions(source.clone(), page));
-                                }
-                            });
-                        }
-                    });
-                }
-            });
             let Some(inbox) = inbox else { return };
             if poll_workspace_chat(inbox.as_ref(), &mail_cursors, &unread, deferred, &sender) {
                 return;
@@ -573,7 +636,7 @@ impl LocalGui {
             self.notifications
                 .history
                 .iter()
-                .any(|(_, event)| event.id == id)
+                .any(|(source, event)| source.view_id(&event.id) == id)
         });
         if let Some(id) = activated {
             cx.activate(true);
@@ -699,11 +762,12 @@ impl LocalGui {
             .notifications
             .history
             .iter()
-            .find(|(_, event)| event.id == id)
+            .find(|(source, event)| source.view_id(&event.id) == id)
             .cloned()
         else {
             return true;
         };
+        let wire_id = event.id;
         match (source, event.kind) {
             (
                 Destination::Session(node),
@@ -715,14 +779,9 @@ impl LocalGui {
             ) => {
                 if self
                     .notifications
-                    .is_pending(&Destination::Session(node.clone()), id)
+                    .is_pending(&Destination::Session(node.clone()), &wire_id)
                 {
-                    if !self
-                        .notifications
-                        .observed
-                        .get(&node)
-                        .is_some_and(|at| at.elapsed() < Duration::from_secs(8))
-                    {
+                    if !self.notifications.attention.is_fresh(&node, Instant::now()) {
                         return false;
                     }
                     return self.open_session_alert(
@@ -932,11 +991,7 @@ mod tests {
                     workspace.platform,
                 );
             }
-            assert!(workspace
-                .notifications
-                .pending
-                .values()
-                .all(HashSet::is_empty));
+            assert_eq!(workspace.notifications.attention.pending_count(), 0);
             assert_eq!(workspace.notifications.badge_count(), 1);
             assert_eq!(workspace.notifications.history.len(), 1);
             workspace.notifications.open = true;
@@ -953,6 +1008,98 @@ mod tests {
             assert_eq!(gui.notifications.badge_count(), 0);
             assert_eq!(gui.selection.as_ref().unwrap().instance, "instance");
         });
+    }
+
+    #[gpui::test]
+    fn peer_notifications_keep_colliding_event_ids_on_their_original_source(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (blocked_chat, chat_receiver) = mpsc::channel();
+        let (attention_sender, attention_receiver) = mpsc::channel();
+        let (view, cx) = cx.add_window_view(move |_, _| {
+            let mut gui = LocalGui::new();
+            gui.notifications.connect(Connection::Local);
+            gui.notifications.active = Some(chat_receiver);
+            gui.notifications.attention_reads = Some(attention_receiver);
+            let name = "review";
+            let instance = "same-name-instance";
+            let row = Session {
+                recovery_id: None,
+                name: name.into(),
+                instance_id: Some(instance.into()),
+                alive: true,
+                unavailable: false,
+                mouse_tracking: false,
+                decoration: None,
+                leader: None,
+                remote_leader: None,
+            };
+            let event = Event {
+                id: "same-id".into(),
+                unix_seconds: 1,
+                kind: Kind::SessionAttention {
+                    session: name.into(),
+                    instance_id: instance.into(),
+                    reason: AttentionReason::Permission,
+                },
+            };
+            for peer in ["alpha", "beta"] {
+                gui.catalog_state
+                    .peers
+                    .push(remuda_client_core::ssh_wire::WorkspacePeerInfo {
+                        fingerprint: peer.into(),
+                        label: peer.into(),
+                        admitted: true,
+                    });
+                gui.catalog_state
+                    .remote_sessions
+                    .entry(peer.into())
+                    .or_default()
+                    .observe_rows(Ok::<_, ()>(vec![row.clone()]))
+                    .unwrap();
+            }
+            for peer in ["alpha", "beta", "alpha"] {
+                attention_sender
+                    .send(AttentionPage {
+                        source: Some(peer.into()),
+                        page: Page {
+                            active: vec![event.clone()],
+                            recent: vec![event.clone()],
+                            ..Page::default()
+                        },
+                        requested_at: Instant::now(),
+                    })
+                    .unwrap();
+            }
+            assert!(gui.notifications.tick(&gui.catalog_state, gui.platform));
+            gui.notifications.open = true;
+            gui
+        });
+        cx.simulate_resize(gpui::size(gpui::px(920.), gpui::px(660.)));
+        view.read_with(cx, |gui, _| {
+            let mut rows = gui.notifications.history.iter();
+            let (first, a) = rows.next().unwrap();
+            let (second, b) = rows.next().unwrap();
+            assert!(matches!(first, Destination::Session(Some(node)) if node == "alpha"));
+            assert!(matches!(second, Destination::Session(Some(node)) if node == "beta"));
+            assert_ne!(
+                first.view_id(&a.id),
+                second.view_id(&b.id),
+                "a click must distinguish the node that produced the event"
+            );
+            assert!(rows.next().is_none(), "the replay creates no extra row");
+            assert_eq!(gui.notifications.badge_count(), 2);
+        });
+        let item = cx
+            .debug_bounds("workspace-event-peer:4:beta:same-id")
+            .unwrap();
+        cx.simulate_click(item.center(), gpui::Modifiers::none());
+        view.read_with(cx, |gui, _| {
+            let selected = gui.selection.as_ref().unwrap();
+            assert_eq!(selected.peer.as_deref(), Some("beta"));
+            assert_eq!(selected.instance, "same-name-instance");
+        });
+        drop(blocked_chat);
     }
 
     #[gpui::test]

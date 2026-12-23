@@ -148,8 +148,8 @@ impl WorkspacePlatform {
         notifications::test_notification(self.notifications);
     }
 
-    pub(crate) fn notify(self, event: &remuda_core::workspace::events::Event) {
-        notifications::present(self.notifications, event);
+    pub(crate) fn notify(self, event: &remuda_core::workspace::events::Event, activation_id: &str) {
+        notifications::present(self.notifications, event, activation_id);
     }
 
     pub(crate) fn viewport(self, window: &Window) -> Bounds<Pixels> {
