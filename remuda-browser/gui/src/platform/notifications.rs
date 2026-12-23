@@ -101,7 +101,11 @@ pub(super) fn test_notification(hooks: NotificationHooks) {
     (hooks.show)(TEST_EVENT_ID, "Remuda test notification", OPEN_REMUDA, true);
 }
 
-pub(super) fn present(hooks: NotificationHooks, event: &remuda_core::workspace::events::Event) {
+pub(super) fn present(
+    hooks: NotificationHooks,
+    event: &remuda_core::workspace::events::Event,
+    activation_id: &str,
+) {
     #[cfg(target_os = "macos")]
     if !apple::available() {
         return;
@@ -121,7 +125,7 @@ pub(super) fn present(hooks: NotificationHooks, event: &remuda_core::workspace::
         return;
     }
     let (title, body, sound) = content(&event.kind);
-    (hooks.show)(&event.id, &title, body, sound);
+    (hooks.show)(activation_id, &title, body, sound);
 }
 
 fn content(kind: &remuda_core::workspace::events::Kind) -> (String, &str, bool) {

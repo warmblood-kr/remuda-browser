@@ -76,7 +76,7 @@ impl LocalGui {
             .notifications
             .history
             .iter()
-            .find(|(_, event)| event.id == id)
+            .find(|(source, event)| source.view_id(&event.id) == id)
         else {
             return false;
         };
@@ -202,7 +202,7 @@ impl LocalGui {
             .notifications
             .history
             .iter()
-            .find(|(_, event)| event.id == id)
+            .find(|(source, event)| source.view_id(&event.id) == id)
             .ok_or("Notification expired · draft retained")?;
         if !self.notifications.can_reply(source, event) {
             return Err("That question is no longer waiting · draft retained");
@@ -210,9 +210,8 @@ impl LocalGui {
         if let (Destination::Session(node), Kind::SessionAttention { .. }) = (source, &event.kind) {
             if !self
                 .notifications
-                .observed
-                .get(node)
-                .is_some_and(|at| at.elapsed() < Duration::from_secs(8))
+                .attention
+                .is_fresh(node, std::time::Instant::now())
             {
                 return Err("Could not confirm the question · draft retained");
             }

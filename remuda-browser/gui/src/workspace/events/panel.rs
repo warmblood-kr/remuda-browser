@@ -461,7 +461,7 @@ impl LocalGui {
             }
             _ => (String::new(), None),
         };
-        let event_id = event.id.clone();
+        let event_id = source.view_id(&event.id).into_owned();
         let unread = self.notifications.unread_notices.contains(&event_id);
         let can_open = pending
             || matches!(
@@ -472,10 +472,10 @@ impl LocalGui {
         let heading = div()
             .id(gpui::SharedString::from(format!(
                 "workspace-event-{}",
-                event.id
+                event_id
             )))
             .debug_selector({
-                let id = event.id.clone();
+                let id = event_id.clone();
                 move || format!("workspace-event-{id}")
             })
             .min_w_0()
