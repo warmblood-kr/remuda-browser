@@ -7,7 +7,10 @@ pub(super) use panel::Placement;
 
 use super::{catalog::CatalogState, session_tree, LocalGui};
 use gpui::{Context, Window};
-use remuda_client_core::inbox::{ConversationSources, Inbox, InboxSource};
+use remuda_client_core::inbox::{
+    ConversationSources, Coverage, Inbox, InboxSource, ReplyCursor, WorkspaceInboxOp,
+    WorkspaceReplyEvents,
+};
 #[cfg(not(target_os = "android"))]
 use remuda_core::protocol::Request;
 use remuda_core::{
@@ -16,7 +19,8 @@ use remuda_core::{
     workspace::inbox::InboxOp,
 };
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    io,
     sync::{mpsc, Arc},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -113,6 +117,7 @@ enum Update {
     Sessions(Option<String>, Page),
     Chat(InboxSource, ReplyPage),
     Mailboxes(Vec<InboxSource>),
+    MailContinuation(Vec<String>),
 }
 
 #[derive(serde::Deserialize)]
@@ -201,6 +206,7 @@ pub(super) struct Notifications {
     mailboxes: Vec<InboxSource>,
     next_discovery: Option<Instant>,
     mail_cursors: HashMap<String, u64>,
+    mail_deferred: Vec<String>,
     history: VecDeque<(Destination, Event)>,
     pending: HashMap<Option<String>, HashSet<String>>,
     observed: HashMap<Option<String>, Instant>,
@@ -250,6 +256,7 @@ impl Notifications {
                     );
                 }
                 Ok(Update::Mailboxes(mailboxes)) => self.mailboxes = mailboxes,
+                Ok(Update::MailContinuation(deferred)) => self.mail_deferred = deferred,
                 Err(mpsc::TryRecvError::Empty) => return changed,
                 Err(mpsc::TryRecvError::Disconnected) => self.active = None,
             }
@@ -389,6 +396,7 @@ impl Notifications {
         });
         let mailboxes_from_previous_poll = self.mailboxes.clone();
         let mail_cursors = self.mail_cursors.clone();
+        let deferred = self.mail_deferred.clone();
         let unread = self.unread.clone();
         let (sender, receiver) = mpsc::channel();
         self.last_poll = Some(now);
@@ -413,6 +421,9 @@ impl Notifications {
                 }
             });
             let Some(inbox) = inbox else { return };
+            if poll_workspace_chat(inbox.as_ref(), &mail_cursors, &unread, deferred, &sender) {
+                return;
+            }
             let mailboxes = discover.and_then(|peers| {
                 ConversationSources::discover_mailboxes(inbox.as_ref(), &peers)
                     .ok()
@@ -445,6 +456,63 @@ impl Notifications {
             }
         });
     }
+}
+
+fn poll_workspace_chat(
+    inbox: &dyn Inbox,
+    after: &HashMap<String, u64>,
+    unread: &HashSet<(String, String)>,
+    deferred: Vec<String>,
+    sender: &mpsc::Sender<Update>,
+) -> bool {
+    let mut cursors: BTreeMap<_, _> = after
+        .iter()
+        .map(|(source, seq)| {
+            (
+                source.clone(),
+                ReplyCursor {
+                    after_seq: Some(*seq),
+                    watched: Vec::new(),
+                },
+            )
+        })
+        .collect();
+    for (source, message) in unread {
+        let watched = &mut cursors.entry(source.clone()).or_default().watched;
+        if watched.len() < RETAINED {
+            watched.push(message.clone());
+        }
+    }
+    let resuming = !deferred.is_empty();
+    let operation = WorkspaceInboxOp::ReplyEvents {
+        cursors,
+        only_sources: resuming.then_some(deferred),
+    };
+    let response = match WorkspaceReplyEvents::<ReplyPage>::load(inbox, &operation) {
+        Ok(response) => response,
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+            let _ = sender.send(Update::MailContinuation(Vec::new()));
+            return false;
+        }
+        Err(_) => return true,
+    };
+    if !resuming && sender.send(Update::Mailboxes(response.sources())).is_err() {
+        return true;
+    }
+    let deferred = response
+        .coverage
+        .iter()
+        .filter(|(_, status)| **status == Coverage::Deferred)
+        .map(|(source, _)| source.clone())
+        .collect();
+    if sender.send(Update::MailContinuation(deferred)).is_ok() {
+        for (source, page) in response.into_pages() {
+            if sender.send(Update::Chat(source, page)).is_err() {
+                break;
+            }
+        }
+    }
+    true
 }
 
 impl LocalGui {
@@ -981,5 +1049,63 @@ mod tests {
                 "a resolved request cannot reopen a terminal"
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod workspace_reply_tests {
+    use super::*;
+    use remuda_client_core::inbox::Selection;
+    use serde_json::json;
+
+    struct Mailboxes;
+    impl Inbox for Mailboxes {
+        fn supports(&self, _: &Selection) -> bool {
+            true
+        }
+        fn request(&self, _: InboxOp) -> io::Result<Response> {
+            panic!("legacy route used")
+        }
+        fn workspace_inbox(&self, operation: &WorkspaceInboxOp) -> io::Result<Response> {
+            let WorkspaceInboxOp::ReplyEvents {
+                cursors,
+                only_sources: None,
+            } = operation
+            else {
+                panic!("wrong workspace operation")
+            };
+            assert_eq!(cursors["a"].after_seq, Some(9));
+            assert_eq!(cursors["a"].watched, ["one"]);
+            assert_eq!(cursors["b"].watched, ["two"]);
+            Ok(Response::Value(
+                json!({"coverage":{"a":"ok","b":"deferred"}, "default_home":"a",
+                    "pages":[{"source":"a","value":{"events":[],"after_seq":12,"resolved":["one"]}}]
+                })
+                .to_string(),
+            ))
+        }
+    }
+
+    #[test]
+    fn composed_reply_poll_keeps_receipts_and_continuations_with_their_source() {
+        let (sender, receiver) = mpsc::channel();
+        assert!(poll_workspace_chat(
+            &Mailboxes,
+            &HashMap::from([("a".into(), 9)]),
+            &HashSet::from([("a".into(), "one".into()), ("b".into(), "two".into())]),
+            Vec::new(),
+            &sender
+        ));
+        assert!(
+            matches!(receiver.recv().unwrap(), Update::Mailboxes(sources) if sources.len() == 2)
+        );
+        assert!(
+            matches!(receiver.recv().unwrap(), Update::MailContinuation(sources) if sources == ["b"])
+        );
+        assert!(
+            matches!(receiver.recv().unwrap(), Update::Chat(source, page)
+            if source.destination() == "a" && page.after_seq == 12 && page.resolved == ["one"])
+        );
+        assert!(receiver.try_recv().is_err());
     }
 }
