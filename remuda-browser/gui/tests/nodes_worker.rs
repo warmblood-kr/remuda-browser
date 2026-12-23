@@ -26,7 +26,7 @@ fn discovery_distinguishes_uninitialized_from_invalid_state_without_enrolling() 
         serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
         serde_json::json!({
             "abi": "--remuda-gui-directory-abi-2",
-            "payload": {"primary_fingerprint": null, "peers": []}
+            "payload": {"primary_alias": null, "primary_fingerprint": null, "peers": []}
         })
     );
     assert!(!absent.exists(), "directory must not initialize a cluster");
