@@ -27,9 +27,9 @@ scraper = { version = "=0.29.0", default-features = false }
 url = "2.5"
 smallvec = "1"
 tempfile = "3"
-remuda-core = { git = "https://github.com/warmblood-kr/remuda.git", rev = "bbec2e17ca0968fb65eb17615130da592ebd3c97" }
-remuda-client-core = { git = "https://github.com/warmblood-kr/remuda.git", rev = "bbec2e17ca0968fb65eb17615130da592ebd3c97" }
-remuda = { package = "remuda-node", git = "https://github.com/warmblood-kr/remuda.git", rev = "bbec2e17ca0968fb65eb17615130da592ebd3c97" }
+remuda-core = { git = "https://github.com/warmblood-kr/remuda.git", rev = "dd605c66316b37c0855536092cdc7594057416af" }
+remuda-client-core = { git = "https://github.com/warmblood-kr/remuda.git", rev = "dd605c66316b37c0855536092cdc7594057416af" }
+remuda = { package = "remuda-node", git = "https://github.com/warmblood-kr/remuda.git", rev = "dd605c66316b37c0855536092cdc7594057416af" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 unicode-segmentation = "1"
@@ -59,7 +59,7 @@ windows-sys = { version = "0.61.2", features = [
 gpui = { package = "gpui-pre", version = "=0.3.16", default-features = false, features = ["test-support"] }
 gpui-kit = { version = "=0.13.0", default-features = false, features = ["test-support", "component"] }
 [patch.crates-io]
-portable-pty = { git = "https://github.com/warmblood-kr/remuda.git", rev = "bbec2e17ca0968fb65eb17615130da592ebd3c97" }
+portable-pty = { git = "https://github.com/warmblood-kr/remuda.git", rev = "dd605c66316b37c0855536092cdc7594057416af" }
 
 [build-dependencies]
 cc = "1"
