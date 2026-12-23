@@ -620,48 +620,83 @@ impl WorkspaceConversation {
                     } else {
                         request
                     };
-                    let discovery = match (selection.as_ref().filter(|_| discover), mailbox_peers) {
-                        (Some(selection), _) => ConversationSources::discover_session_history(
-                            &*inbox, selection,
-                        )
-                        .map(|(sources, default)| (sources.map(history::Sources::new), default)),
-                        (None, Some(peers)) => ConversationSources::discover_mailboxes(
-                            &*inbox, &peers,
-                        )
-                        .map(|sources| (sources.map(history::Sources::new), default.clone())),
-                        (None, None) => Ok((sources, default.clone())),
-                    };
-                    let discovery = match discovery {
-                        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
-                            Ok((None, default))
-                        }
-                        result => result,
-                    };
-                    match discovery {
-                        Err(error) => ConversationReply::History(
+                    let workspace = overview_history.then(|| {
+                        history::Sources::fetch_workspace(
+                            if discover { None } else { sources.clone() },
                             request,
-                            Err(inbox::Failure {
-                                message: error.to_string(),
-                                uncertain: false,
-                            }),
-                            true,
-                            None,
-                        ),
-                        Ok((Some(mut sources), _)) => {
-                            let batch = sources.fetch(request, &*inbox, selection.as_ref());
-                            ConversationReply::Sources(sources, batch)
+                            &*inbox,
+                        )
+                    });
+                    match workspace {
+                        Some(Ok((sources, batch))) => ConversationReply::Sources(sources, batch),
+                        Some(Err(error)) if error.kind() != std::io::ErrorKind::Unsupported => {
+                            ConversationReply::History(
+                                request,
+                                Err(inbox::Failure {
+                                    message: error.to_string(),
+                                    uncertain: false,
+                                }),
+                                true,
+                                default,
+                            )
                         }
-                        Ok((None, default)) => ConversationReply::History(
-                            request,
-                            request.execute_at(
-                                &*inbox,
-                                selection.as_ref(),
-                                thread.as_deref(),
-                                source.as_ref(),
-                            ),
-                            false,
-                            default,
-                        ),
+                        _ => {
+                            let discovery =
+                                match (selection.as_ref().filter(|_| discover), mailbox_peers) {
+                                    (Some(selection), _) => {
+                                        ConversationSources::discover_session_history(
+                                            &*inbox, selection,
+                                        )
+                                        .map(
+                                            |(sources, default)| {
+                                                (sources.map(history::Sources::new), default)
+                                            },
+                                        )
+                                    }
+                                    (None, Some(peers)) => {
+                                        ConversationSources::discover_mailboxes(&*inbox, &peers)
+                                            .map(|sources| {
+                                                (
+                                                    sources.map(history::Sources::new),
+                                                    default.clone(),
+                                                )
+                                            })
+                                    }
+                                    (None, None) => Ok((sources, default.clone())),
+                                };
+                            let discovery = match discovery {
+                                Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
+                                    Ok((None, default))
+                                }
+                                result => result,
+                            };
+                            match discovery {
+                                Err(error) => ConversationReply::History(
+                                    request,
+                                    Err(inbox::Failure {
+                                        message: error.to_string(),
+                                        uncertain: false,
+                                    }),
+                                    true,
+                                    None,
+                                ),
+                                Ok((Some(mut sources), _)) => {
+                                    let batch = sources.fetch(request, &*inbox, selection.as_ref());
+                                    ConversationReply::Sources(sources, batch)
+                                }
+                                Ok((None, default)) => ConversationReply::History(
+                                    request,
+                                    request.execute_at(
+                                        &*inbox,
+                                        selection.as_ref(),
+                                        thread.as_deref(),
+                                        source.as_ref(),
+                                    ),
+                                    false,
+                                    default,
+                                ),
+                            }
+                        }
                     }
                 }
             };

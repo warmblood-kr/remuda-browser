@@ -1,7 +1,8 @@
 //! Newest-first entry and incremental reads for one conversation history.
 use super::inbox::{
-    ConversationSources, Failure, Inbox, InboxSource, Message, Page, PageMove, Reply, Request,
-    Selection, TopicSummary,
+    ConversationSources, Coverage, Failure, HistoryCursor, HistoryDirection, Inbox, InboxSource,
+    Message, Page, PageMove, Reply, Request, Selection, TopicSummary, WorkspaceHistory,
+    WorkspaceInboxOp,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -353,6 +354,7 @@ pub(super) struct Sources {
     preferred: Option<InboxSource>,
     stores: Vec<Store>,
     more_newer: bool,
+    continuation: Option<(Direction, Vec<String>)>,
 }
 
 #[derive(Clone)]
@@ -389,6 +391,7 @@ impl Sources {
                 })
                 .collect(),
             more_newer: false,
+            continuation: None,
         }
     }
 
@@ -456,6 +459,119 @@ impl Sources {
                 after: None,
             },
         }
+    }
+
+    pub(super) fn fetch_workspace(
+        previous: Option<Self>,
+        read: Read,
+        inbox: &dyn Inbox,
+    ) -> std::io::Result<(Self, Option<Batch>)> {
+        let mut sources = previous.unwrap_or_else(|| {
+            Self::new(ConversationSources {
+                preferred: None,
+                all: Vec::new(),
+            })
+        });
+        let (direction, only_sources) = match sources.continuation.take() {
+            Some((direction, pending)) => (direction, Some(pending)),
+            None => (read.direction, None),
+        };
+        let cursors = sources
+            .stores
+            .iter()
+            .filter_map(|store| match store.cursor {
+                Cursor::Seek { before, newest } => Some((
+                    store.source.destination().to_owned(),
+                    HistoryCursor {
+                        loaded: true,
+                        before_seq: before,
+                        newest_seq: newest,
+                    },
+                )),
+                _ => None,
+            })
+            .collect();
+        let wire_direction = match direction {
+            Direction::Recent => HistoryDirection::Recent,
+            Direction::RefreshRecent => HistoryDirection::RefreshRecent,
+            Direction::Older => HistoryDirection::Older,
+            Direction::Newer => HistoryDirection::Newer,
+        };
+        let resuming = only_sources.is_some();
+        let page = WorkspaceHistory::load(
+            inbox,
+            &WorkspaceInboxOp::History {
+                direction: wire_direction,
+                cursors,
+                only_sources,
+            },
+        )?;
+        let any_available = sources.accept_workspace_sources(&page, direction, resuming);
+        let more = page.more_newer || sources.continuation.is_some();
+        sources.more_newer = more;
+        let page = page.into_page();
+        let batch = (any_available || more).then_some(Batch {
+            direction,
+            messages: page.messages,
+            topics: page.topics,
+            thread_unread_count: None,
+            cursor: Cursor::Unloaded,
+            more_newer: more,
+        });
+        Ok((sources, batch))
+    }
+
+    fn accept_workspace_sources(
+        &mut self,
+        page: &WorkspaceHistory,
+        direction: Direction,
+        resuming: bool,
+    ) -> bool {
+        if !resuming {
+            self.stores
+                .retain(|store| page.coverage.contains_key(store.source.destination()));
+        }
+        let mut deferred = Vec::new();
+        let mut any_available = false;
+        for (destination, status) in &page.coverage {
+            let source = page.source(destination.clone());
+            let index = self
+                .stores
+                .iter()
+                .position(|store| store.source.destination() == destination)
+                .unwrap_or(self.stores.len());
+            if index == self.stores.len() {
+                self.stores.push(Store {
+                    source: source.clone(),
+                    cursor: Cursor::Unloaded,
+                    availability: Availability::Unknown,
+                });
+            }
+            let store = &mut self.stores[index];
+            store.source = source;
+            if let Some(cursor) = page.cursors.get(destination) {
+                store.cursor = Cursor::Seek {
+                    before: cursor.before_seq,
+                    newest: cursor.newest_seq,
+                };
+            }
+            match status {
+                Coverage::Ok => {
+                    store.availability = Availability::Ready;
+                    any_available = true;
+                }
+                Coverage::Unchanged => {}
+                Coverage::Deferred => deferred.push(destination.clone()),
+                _ => {
+                    store.availability =
+                        Availability::Failed("Conversation source unavailable.".into())
+                }
+            }
+        }
+        if !deferred.is_empty() {
+            self.continuation = Some((direction, deferred));
+        }
+        any_available
     }
 
     pub(super) fn fetch(
@@ -532,6 +648,49 @@ impl Sources {
 mod tests {
     use super::*;
     use remuda_core::{protocol::Response, workspace::inbox::InboxOp};
+
+    #[test]
+    fn workspace_history_resumes_only_the_deferred_sources() {
+        #[derive(Default)]
+        struct Composed(std::sync::Mutex<Vec<Option<Vec<String>>>>);
+        impl Inbox for Composed {
+            fn supports(&self, _: &Selection) -> bool {
+                true
+            }
+            fn request(&self, _: InboxOp) -> std::io::Result<Response> {
+                panic!("overview used the old mailbox path")
+            }
+            fn workspace_inbox(&self, op: &WorkspaceInboxOp) -> std::io::Result<Response> {
+                let WorkspaceInboxOp::History {
+                    only_sources,
+                    direction: HistoryDirection::Recent,
+                    ..
+                } = op
+                else {
+                    panic!("expected recent workspace history")
+                };
+                self.0.lock().unwrap().push(only_sources.clone());
+                let value = if only_sources.is_none() {
+                    serde_json::json!({"messages":[], "topics":[], "cursors":{"a":{"loaded":true,"before_seq":7,"newest_seq":9}},
+                        "coverage":{"a":"ok","b":"deferred"}, "more_newer":false, "default_home":"a"})
+                } else {
+                    serde_json::json!({"messages":[], "topics":[], "cursors":{"b":{"loaded":true,"before_seq":40,"newest_seq":45}},
+                        "coverage":{"b":"ok"}, "more_newer":false, "default_home":"a"})
+                };
+                Ok(Response::Value(value.to_string()))
+            }
+        }
+        let inbox = Composed::default();
+        let (sources, first) = Sources::fetch_workspace(None, Read::recent(), &inbox).unwrap();
+        assert!(first.unwrap().more_newer());
+        let follow = sources.read(false);
+        let (completed, last) = Sources::fetch_workspace(Some(sources), follow, &inbox).unwrap();
+        assert!(!last.unwrap().more_newer());
+        assert!(completed.has_older());
+        assert_eq!(*inbox.0.lock().unwrap(), [None, Some(vec!["b".into()])]);
+        assert_eq!(completed.stores.len(), 2);
+        assert!(completed.failure_status().is_none());
+    }
 
     struct OldInbox;
 
