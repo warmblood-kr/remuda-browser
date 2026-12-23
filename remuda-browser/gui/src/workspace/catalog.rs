@@ -16,10 +16,10 @@ use crate::workspace::STALE_HELPER;
 use remuda_client_core::catalog::{CatalogSnapshot, ObservedCatalog, REMOTE_RETENTION};
 use remuda_client_core::ssh_wire::WorkspacePeerInfo as Peer;
 use remuda_core::session::identity::{
-    observe_selection, remote_leader_is_current, SelectedSession, SessionAvailability,
-    SnapshotFreshness,
+    observe_selection, SelectedSession, SessionAvailability, SnapshotFreshness,
 };
 use remuda_core::session::registry::RemoteTeamLeader;
+use remuda_core::workspace::catalog::remote_leader_source;
 use remuda_core::workspace::refresh::RefreshLane;
 #[cfg(any(test, not(target_os = "android")))]
 use remuda_core::workspace::refresh::{RefreshCadence, RefreshTicket};
@@ -573,31 +573,32 @@ impl CatalogState {
         relation: &RemoteTeamLeader,
         primary_label: &'a str,
     ) -> Option<&'a str> {
-        let primary = self.primary_fingerprint.as_deref();
-        let target = relation.node_fingerprint.as_str();
         if self.nodes_loading || self.nodes_error {
             return None;
         }
-        let (target_peer, label) = if primary == Some(target) {
-            if self.peers.iter().any(|peer| peer.fingerprint == target) {
-                return None;
-            }
-            (None, primary_label)
-        } else {
-            let peer = self.peers.iter().find(|peer| peer.fingerprint == target)?;
-            let status = self.peer_status(target)?;
-            if status.state != Reachability::Reachable {
-                return None;
-            }
-            (Some(target), peer.label.as_str())
-        };
-        remote_leader_is_current(
+        let primary = self.primary_fingerprint.as_deref();
+        let primary_source = primary.map(|node| (node, None));
+        let peers = self
+            .peers
+            .iter()
+            .map(|peer| (peer.fingerprint.as_str(), Some(peer)));
+        let leader_node = remote_leader_source(
             relation,
             source_peer.or(primary)?,
-            target,
-            |name, instance| self.observed_session(target_peer, name, instance),
-        )
-        .then_some(label)
+            primary_source.into_iter().chain(peers),
+            |peer, name, instance| {
+                let target = peer.map(|peer| peer.fingerprint.as_str());
+                if target.is_some_and(|fp| {
+                    !self
+                        .peer_status(fp)
+                        .is_some_and(|status| status.state == Reachability::Reachable)
+                }) {
+                    return SelectedSession::Stale;
+                }
+                self.observed_session(target, name, instance)
+            },
+        )?;
+        Some(leader_node.map_or(primary_label, |peer| peer.label.as_str()))
     }
 
     #[cfg(any(test, not(target_os = "android")))]
