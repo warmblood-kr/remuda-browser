@@ -7,10 +7,10 @@ publish = false
 rust-version = "1.95"
 
 [dependencies]
-remuda = { package = "remuda-node", git = "https://github.com/warmblood-kr/remuda.git", rev = "529772d3b6d655f45ba8ec70ecee81541a5e349f" }
-remuda-client-core = { git = "https://github.com/warmblood-kr/remuda.git", rev = "529772d3b6d655f45ba8ec70ecee81541a5e349f" }
+remuda = { package = "remuda-node", git = "https://github.com/warmblood-kr/remuda.git", rev = "754756911bfa38e4ef0a9787ccbb6282a14b1977" }
+remuda-client-core = { git = "https://github.com/warmblood-kr/remuda.git", rev = "754756911bfa38e4ef0a9787ccbb6282a14b1977" }
 
 [workspace]
 
 [patch.crates-io]
-portable-pty = { git = "https://github.com/warmblood-kr/remuda.git", rev = "529772d3b6d655f45ba8ec70ecee81541a5e349f" }
+portable-pty = { git = "https://github.com/warmblood-kr/remuda.git", rev = "754756911bfa38e4ef0a9787ccbb6282a14b1977" }
