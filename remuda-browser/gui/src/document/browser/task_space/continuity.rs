@@ -15,6 +15,8 @@ pub(crate) struct Continuity {
     #[serde(skip)]
     pub(super) outcomes: Vec<String>,
     journal: Option<Journal>,
+    inquiry: Option<Inquiry>,
+    blocker: Option<Blocker>,
     warnings: Vec<String>,
     versions: Vec<Artifact>,
     pub(super) result: Option<Outcome>,
@@ -167,6 +169,81 @@ pub(super) const fn op(
         fields,
     }
 }
+const UNBLOCK: Operation = op("unblock", "Record resolution", &["How was this cleared?"]);
+
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Owner {
+    Operator,
+    Writer,
+}
+
+impl Owner {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Operator => "Blocked · Your turn",
+            Self::Writer => "Blocked · Writer’s turn",
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Blocker {
+    blocker: String,
+    owner: Owner,
+    reason: String,
+    requirement: String,
+    resolution: Option<String>,
+    #[serde(default)]
+    current: bool,
+}
+
+impl Blocker {
+    fn pending(&self) -> bool {
+        self.current && self.resolution.is_none()
+    }
+
+    fn actionable(&self) -> bool {
+        self.pending() && self.owner == Owner::Operator
+    }
+
+    fn context(&self) -> gpui::Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(self.reason.clone())
+            .child(format!("To clear · {}", self.requirement))
+    }
+}
+
+const RESOLVE: Operation = op("resolve", "Answer writer", &["Your decision"]);
+
+#[derive(Deserialize)]
+struct Inquiry {
+    question: String,
+    body: String,
+    evidence: String,
+    answer: Option<String>,
+    #[serde(default)]
+    current: bool,
+}
+
+impl Inquiry {
+    fn context(&self) -> gpui::Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(self.body.clone())
+            .child(format!("Writer’s evidence · {}", self.evidence))
+    }
+
+    fn pending(&self) -> bool {
+        self.current && self.answer.is_none()
+    }
+}
+
 const PICKUP: Operation = op("pickup", "Resume and invite", &[]);
 const FOLLOW: Operation = op(
     "follow",
@@ -358,7 +435,7 @@ impl Operation {
                 values.splice(0..0, args[self.fields.len()..].iter().cloned());
             }
             "method" | "template" => values.extend_from_slice(&args[self.fields.len()..]),
-            "record" | "folder" => values.insert(0, args[1].clone()),
+            "unblock" | "resolve" | "record" | "folder" => values.insert(0, args[1].clone()),
             _ => {}
         }
     }
@@ -448,6 +525,23 @@ impl Editor {
                 if let Some(b) = continuity.bindings.iter().find(|b| b.role == run.role) {
                     panel = panel.child(b.summary.clone());
                 }
+            }
+        }
+        let responding = matches!(operation.verb, "resolve" | "unblock");
+        if responding {
+            let context = match &drive.tasks {
+                Some(Page::Detail {
+                    continuity, state, ..
+                }) if state == "open" => continuity.response_context(operation, args.get(1)),
+                _ => None,
+            };
+            if let Some(context) = context {
+                panel = panel.child(context).child(
+                    "The writer can read this in task mine. This won’t start or resume a session.",
+                );
+            } else {
+                panel = panel.child("This request has changed. Cancel and refresh the task.");
+                args.clear();
             }
         }
         if operation.verb == "queue" {
@@ -671,7 +765,10 @@ impl Editor {
                     .gap_2()
                     .child(
                         action_button("task-confirm", "Confirm")
-                            .disabled(drive.directory_pending() || (choosing && args.is_empty()))
+                            .disabled(
+                                drive.directory_pending()
+                                    || ((choosing || responding) && args.is_empty()),
+                            )
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let mut values: Vec<String> = if inputs.is_empty() {
                                     args.clone()
@@ -707,6 +804,22 @@ impl Editor {
 }
 
 impl Continuity {
+    fn response_context(&self, op: Operation, key: Option<&String>) -> Option<gpui::Div> {
+        match op.verb {
+            "resolve" => self
+                .inquiry
+                .as_ref()
+                .filter(|q| q.pending() && Some(&q.question) == key)
+                .map(Inquiry::context),
+            "unblock" => self
+                .blocker
+                .as_ref()
+                .filter(|b| b.actionable() && Some(&b.blocker) == key)
+                .map(Blocker::context),
+            _ => None,
+        }
+    }
+
     pub(super) fn awaiting_reply(&self) -> bool {
         self.flow
             && self.delivery.is_none()
@@ -787,6 +900,47 @@ impl Continuity {
         if let Some(editor) = drive.task_editor.as_ref().filter(|e| e.id == id) {
             return panel.child(editor.render(drive, cx)).into_any_element();
         }
+        if let Some(q) = &self.inquiry {
+            let heading = match (open && q.current, q.pending()) {
+                (false, _) => "Earlier writer question · Read only",
+                (true, true) => "Your decision needed",
+                (true, false) => "Answer recorded",
+            };
+            panel = panel
+                .child(div().text_color(rgb(theme().muted)).child(heading))
+                .child(q.context());
+            if let Some(answer) = &q.answer {
+                panel = panel.child(format!("Your answer · {answer}"));
+                if open
+                    && q.current
+                    && self.awaiting_reply()
+                    && !self.blocker.as_ref().is_some_and(Blocker::pending)
+                {
+                    panel = panel.child("Writer’s turn · No automatic restart");
+                }
+            } else if open && q.pending() {
+                panel = panel.child(control(
+                    RESOLVE,
+                    vec![String::new(), q.question.clone()],
+                    cx,
+                ));
+            }
+        }
+        if let Some(b) = &self.blocker {
+            let heading = match (open && b.current, b.pending()) {
+                (false, _) => "Earlier blocker · Read only",
+                (true, true) => b.owner.label(),
+                (true, false) => "Blocker cleared",
+            };
+            panel = panel
+                .child(div().text_color(rgb(theme().muted)).child(heading))
+                .child(b.context());
+            if let Some(text) = &b.resolution {
+                panel = panel.child(format!("Resolution · {text}"));
+            } else if open && b.actionable() {
+                panel = panel.child(control(UNBLOCK, vec![String::new(), b.blocker.clone()], cx));
+            }
+        }
         if let Some(thread) = &self.conversation {
             return thread
                 .render(panel, open, self, &mut control, cx)
@@ -815,7 +969,7 @@ impl Continuity {
             if d.ready && open {
                 panel = panel.child(control(DELIVER, vec![d.ticket.clone()], cx));
             } else if d.failed {
-                panel=panel.child("Agent failed to start. Check installation and sign-in. Your request is saved here.");
+                panel=panel.child("Startup problem. Check the session and Inbox before retrying. Your request is saved here.");
             } else {
                 panel=panel.child("Delivery unconfirmed. Refresh after startup or check the session and Inbox before retrying.");
             }
@@ -1269,4 +1423,45 @@ fn team_with_roles_stays_visible_before_any_agent_starts() {
     )
     .unwrap();
     assert!(!task.solo());
+}
+
+#[test]
+fn writer_answer_keeps_the_exact_question_key() {
+    let mut values = vec!["Use Friday".to_owned()];
+    RESOLVE.prepare(&[String::new(), "question-a".to_owned()], &mut values);
+    assert_eq!(values, ["question-a", "Use Friday"]);
+    for (current, answer, pending) in [
+        (false, None, false),
+        (true, None, true),
+        (true, Some("Friday"), false),
+    ] {
+        let q: Inquiry = serde_json::from_value(serde_json::json!({
+            "question":"question-a","body":"Which day?","evidence":"Calendar",
+            "current":current,"answer":answer
+        }))
+        .unwrap();
+        assert_eq!(q.pending(), pending);
+    }
+}
+
+#[test]
+fn only_the_current_operator_blocker_can_be_cleared_from_the_editor() {
+    for (owner, current, resolution, enabled) in [
+        ("operator", true, None, true),
+        ("writer", true, None, false),
+        ("operator", false, None, false),
+        ("operator", true, Some("Uploaded"), false),
+    ] {
+        let c: Continuity = serde_json::from_value(serde_json::json!({"blocker":{
+            "blocker":"b","owner":owner,"current":current,"reason":"Missing",
+            "requirement":"Upload","resolution":resolution
+        }}))
+        .unwrap();
+        assert_eq!(
+            c.response_context(UNBLOCK, Some(&"b".into())).is_some(),
+            enabled
+        );
+        assert!(c.response_context(UNBLOCK, Some(&"stale".into())).is_none());
+        assert!(c.response_context(RESOLVE, Some(&"b".into())).is_none());
+    }
 }

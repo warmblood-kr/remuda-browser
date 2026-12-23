@@ -34,6 +34,21 @@ pub(super) struct Item {
     answer: Option<Answer>,
     #[serde(default)]
     waiting: bool,
+    #[serde(default)]
+    work_started: bool,
+    #[serde(default)]
+    needs_decision: bool,
+    blocked_by: Option<continuity::Owner>,
+    #[serde(default)]
+    block_cleared: bool,
+    #[serde(default)]
+    writer_next: bool,
+    #[serde(default)]
+    check_delivery: bool,
+    #[serde(default)]
+    launch_failed: bool,
+    #[serde(default)]
+    chosen: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -46,11 +61,47 @@ struct Answer {
 impl Item {
     fn destination(&self) -> (String, Action) {
         let id = self.id.clone();
-        let status = self
-            .progress
-            .as_ref()
-            .or(self.state.as_ref())
-            .map_or_else(|| id.clone(), |s| format!("{s} · {id}"));
+        let mut parts = Vec::new();
+        if let Some(state) = self.state.as_deref().filter(|state| *state != "open") {
+            parts.push(state);
+        }
+        if self.needs_decision || self.blocked_by.is_some() {
+            if self.needs_decision {
+                parts.push("Your decision needed");
+            }
+            if let Some(owner) = self.blocked_by {
+                parts.push(owner.label());
+            }
+        } else if self.block_cleared {
+            parts.push("Blocker cleared · Awaiting reply");
+        } else if self.writer_next {
+            parts.push("Answer recorded · Writer’s turn");
+        } else if self.check_delivery {
+            if self.launch_failed {
+                parts.push("Startup problem");
+            }
+            parts.push("Check request delivery");
+        } else if self.waiting && !self.chosen && self.answer.is_none() {
+            parts.push(if self.work_started {
+                "Writer reported starting · Awaiting reply"
+            } else {
+                "Request sent · Awaiting reply"
+            });
+        }
+        if self.chosen {
+            parts.push("Result chosen");
+        }
+        if let Some(progress) = self.progress.as_deref() {
+            parts.push(progress);
+        }
+        if parts.is_empty() && self.answer.is_none() && self.state.is_some() {
+            parts.push("open");
+        }
+        parts.push(&id);
+        let status = parts.join(" · ");
+        if self.needs_decision || self.blocked_by.is_some() {
+            return (status, Action::Inspect(id));
+        }
         if let Some(a) = &self.answer {
             let action = Action::Change(
                 id,
@@ -103,6 +154,35 @@ fn checked_id(id: &str) -> Result<&str, String> {
     }
 }
 
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
+const BROWSE_TIMEOUT: &str = "Tasks timed out. Refresh Tasks to check again.";
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
+const BROWSE_DENIED: &str = "Access denied. Check local operator and daemon permissions.";
+
+#[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
+fn browse_error(reason: String) -> String {
+    let message = reason.to_ascii_lowercase();
+    if message.contains("no such package: butler") {
+        return "Butler is not installed. Install Butler on this computer to open Tasks.".into();
+    }
+    if message.contains("commands-only activation unsupported") {
+        return "Update Remuda and Butler to open Tasks without starting an agent.".into();
+    }
+    if [
+        "permission denied",
+        "access denied",
+        "operation not permitted",
+        "requires the local operator",
+        "unknown butler caller",
+    ]
+    .iter()
+    .any(|s| message.contains(s))
+    {
+        return BROWSE_DENIED.into();
+    }
+    reason
+}
+
 impl Action {
     fn inspect_at(id: &str, before: Option<&str>) -> Self {
         match before {
@@ -132,6 +212,11 @@ impl Action {
             "resume" => continuity.target(values.first()?),
             _ => None,
         }
+    }
+
+    #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
+    fn is_browse(&self) -> bool {
+        matches!(self, Self::Index | Self::Inspect(_) | Self::Older(..))
     }
 
     #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
@@ -189,21 +274,27 @@ impl Action {
             Self::Complete(id) => format!("'complete','{}'", checked_id(id)?),
             Self::Reopen(id) => format!("'reopen','{}'", checked_id(id)?),
         };
+        let setup = if self.is_browse() {
+            include_str!("task_space/browse.lua")
+        } else {
+            ""
+        };
         Ok(format!(
-            "return remuda._dispatch_extension_command('butler', {{'task',{args}}}, {{}})"
+            "{setup}\nreturn remuda._dispatch_extension_command('butler', {{'task',{args}}}, {{}})"
         ))
     }
 
     #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
     fn request(&self) -> Result<String, String> {
-        use remuda_core::protocol::{Request, Response};
+        use remuda_core::protocol::Request;
         let request = Request::Eval {
             code: self.command()?,
             name: Some("=remuda mod command".into()),
         };
         // Launch can wait for the agent readiness check. Background Task reads and launch
         // requests get a bounded deadline. A missing response never triggers replay.
-        let result = if matches!(self, Self::Begin(..) | Self::Inspect(_) | Self::Index)
+        let result = if self.is_browse()
+            || matches!(self, Self::Begin(..))
             || matches!(self,Self::Change(_,op,_) if matches!(op.verb,"start"|"resume"|"pickup"|"fresh"|"activate"|"deliver"|"reviewer"))
         {
             remuda_client_core::local::request_with_timeout(
@@ -215,8 +306,26 @@ impl Action {
         } else {
             DeliveryConnection::Local.request(&request)
         };
+        self.response(result)
+    }
+
+    #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
+    fn response(
+        &self,
+        result: std::io::Result<remuda_core::protocol::Response>,
+    ) -> Result<String, String> {
+        use remuda_core::protocol::Response;
         match result {
             Ok(Response::Value(output)) => Ok(output),
+            Ok(Response::Error(reason)) if self.is_browse() => Err(browse_error(reason)),
+            Err(error) if self.is_browse() && error.kind() == std::io::ErrorKind::TimedOut => {
+                Err(BROWSE_TIMEOUT.into())
+            }
+            Err(error)
+                if self.is_browse() && error.kind() == std::io::ErrorKind::PermissionDenied =>
+            {
+                Err(BROWSE_DENIED.into())
+            }
             Ok(Response::Error(reason)) => Err(reason),
             _ => Err("Task result unavailable. Refresh to check its state.".into()),
         }
@@ -667,6 +776,7 @@ impl Browser {
                     list = list.child(
                         div()
                             .id(("task", i))
+                            .debug_selector(move || format!("task-card-{i}"))
                             .p_2()
                             .cursor_pointer()
                             .hover(|el| el.bg(rgb(theme().control_hover)))
@@ -867,6 +977,96 @@ mod tests {
     }
 
     #[test]
+    fn returning_task_cards_describe_only_recorded_events() {
+        let card = |fields: serde_json::Value| {
+            let mut row = serde_json::json!({"id":"a","title":"Release","state":"open"});
+            row.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            serde_json::from_value::<Item>(row).unwrap().destination()
+        };
+        for (data, expected) in [
+            (serde_json::json!({}), "open · a"),
+            (
+                serde_json::json!({"blocked_by":"operator","needs_decision":true}),
+                "Your decision needed · Blocked · Your turn · a",
+            ),
+            (
+                serde_json::json!({"blocked_by":"writer","work_started":true,"waiting":true}),
+                "Blocked · Writer’s turn · a",
+            ),
+            (
+                serde_json::json!({"block_cleared":true,"work_started":true,"waiting":true}),
+                "Blocker cleared · Awaiting reply · a",
+            ),
+            (
+                serde_json::json!({"block_cleared":true,"needs_decision":true}),
+                "Your decision needed · a",
+            ),
+            (
+                serde_json::json!({"needs_decision":true,"answer":{"role":"author","message":"second","count":1}}),
+                "Your decision needed · a",
+            ),
+            (
+                serde_json::json!({"needs_decision":true,"waiting":true,"work_started":true}),
+                "Your decision needed · a",
+            ),
+            (
+                serde_json::json!({"writer_next":true,"waiting":true,"work_started":true}),
+                "Answer recorded · Writer’s turn · a",
+            ),
+            (
+                serde_json::json!({"waiting":true}),
+                "Request sent · Awaiting reply · a",
+            ),
+            (
+                serde_json::json!({"waiting":true,"work_started":true}),
+                "Writer reported starting · Awaiting reply · a",
+            ),
+            (serde_json::json!({"work_started":true}), "open · a"),
+            (
+                serde_json::json!({"check_delivery":true,"work_started":true,"waiting":true}),
+                "Check request delivery · a",
+            ),
+            (
+                serde_json::json!({"check_delivery":true}),
+                "Check request delivery · a",
+            ),
+            (
+                serde_json::json!({"check_delivery":true,"launch_failed":true}),
+                "Startup problem · Check request delivery · a",
+            ),
+            (
+                serde_json::json!({"waiting":true,"working":true,"received":true,"launch_failed":true}),
+                "Request sent · Awaiting reply · a",
+            ),
+            (
+                serde_json::json!({"progress":"1 accepted"}),
+                "1 accepted · a",
+            ),
+            (
+                serde_json::json!({"chosen":true,"waiting":true,"work_started":true,"progress":"1 answered"}),
+                "Result chosen · 1 answered · a",
+            ),
+            (
+                serde_json::json!({"chosen":true,"state":"completed"}),
+                "completed · Result chosen · a",
+            ),
+        ] {
+            let (label, action) = card(data);
+            assert_eq!(label, expected);
+            assert!(matches!(action,Action::Inspect(id) if id=="a"));
+        }
+        let (label, action) = card(
+            serde_json::json!({"chosen":true,"work_started":true,"waiting":true,"answer":{"role":"author","message":"second","count":2}}),
+        );
+        assert_eq!(label, "author · 2 new replies · Result chosen · a");
+        assert!(
+            matches!(action,Action::Change(_,op,args) if op.verb=="draft" && args==["author","second"])
+        );
+    }
+
+    #[test]
     fn list_watch_opens_only_the_verified_reply_on_selection() {
         let (tx, rx) = mpsc::sync_channel(4);
         let (reply, results) = mpsc::channel();
@@ -920,6 +1120,46 @@ mod tests {
             .send((seq, Ok(DriveResult::Tasks(page(false)))))
             .unwrap();
         assert!(d.poll(false).is_none());
+    }
+
+    #[gpui::test]
+    fn returning_to_a_chosen_result_only_inspects_the_task(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::widgets::init_kit);
+        let (actions, commands) = mpsc::sync_channel(2);
+        let (_reply, results) = mpsc::channel();
+        let id = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+        let (_view, cx) = cx.add_window_view(|window, cx| {
+            let mut browser = Browser::local(None, cx.focus_handle(), cx);
+            let mut drive = Drive::with_workers(
+                actions.clone(),
+                std::array::from_fn(|_| actions.clone()),
+                results,
+            );
+            drive.listings.insert(
+                None,
+                DriveListing {
+                    directory: None,
+                    entries: vec![],
+                    complete: true,
+                    next: None,
+                },
+            );
+            drive.tasks = Some(
+                serde_json::from_value(serde_json::json!({"tasks":[
+                    {"id":id,"title":"Release notes","state":"open","chosen":true}
+                ]}))
+                .unwrap(),
+            );
+            browser.drive = Some(drive);
+            browser.select_drive(window, cx);
+            browser
+        });
+        let point = cx.debug_bounds("task-card-0").unwrap().center();
+        assert!(commands.try_recv().is_err());
+        cx.simulate_click(point, gpui::Modifiers::none());
+        assert!(matches!(commands.try_recv().unwrap().1,
+            DriveAction::Tasks(Action::Inspect(task)) if task == id));
+        assert!(commands.try_recv().is_err());
     }
 
     #[gpui::test]
@@ -1001,6 +1241,16 @@ mod tests {
         check_task_editor(cx, "task-copy-0");
     }
 
+    #[gpui::test]
+    fn cancel_writer_decision_does_not_answer(cx: &mut gpui::TestAppContext) {
+        check_task_editor(cx, "task-resolve-1");
+    }
+
+    #[gpui::test]
+    fn cancel_resolution_leaves_the_blocker_open(cx: &mut gpui::TestAppContext) {
+        check_task_editor(cx, "task-unblock-1");
+    }
+
     fn check_task_editor(cx: &mut gpui::TestAppContext, editor: &'static str) {
         cx.update(crate::widgets::init_kit);
         let (actions, commands) = mpsc::sync_channel(1);
@@ -1008,6 +1258,10 @@ mod tests {
         let id = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
         let data = if editor == "task-copy-0" {
             r#"{"team":{"roles":[]},"bindings":[{"role":"assistant","member":"writer","summary":"","conversation":{"text":"금요일\n2 PM workshop","original":false}}]}"#
+        } else if editor == "task-unblock-1" {
+            r#"{"blocker":{"blocker":"b","owner":"operator","reason":"Missing","requirement":"Upload","current":true}}"#
+        } else if editor == "task-resolve-1" {
+            r#"{"inquiry":{"question":"q","body":"Which day?","evidence":"Calendar","current":true}}"#
         } else if editor == "task-record-1" {
             r#"{"team":{"roles":[]},"journal":{"ticket":"01ARZ3NDEKTSV4RRFFQ69G5FAX","entries":[]}}"#
         } else {
@@ -1103,3 +1357,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod cold;
