@@ -1,8 +1,8 @@
 //! Newest-first entry and incremental reads for one conversation history.
 use super::inbox::{
     ConversationSources, Coverage, Failure, HistoryCursor, HistoryDirection, Inbox, InboxSource,
-    Message, Page, PageMove, Reply, Request, Selection, TopicSummary, WorkspaceHistory,
-    WorkspaceInboxOp,
+    Message, Page, PageMove, Reply, Request, Selection, SessionHistoryScope, SessionHistorySource,
+    TopicSummary, WorkspaceHistory, WorkspaceInboxOp,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -465,6 +465,7 @@ impl Sources {
         previous: Option<Self>,
         read: Read,
         inbox: &dyn Inbox,
+        selection: Option<&Selection>,
     ) -> std::io::Result<(Self, Option<Batch>)> {
         let mut sources = previous.unwrap_or_else(|| {
             Self::new(ConversationSources {
@@ -472,6 +473,17 @@ impl Sources {
                 all: Vec::new(),
             })
         });
+        if read.direction != Direction::Recent
+            && sources
+                .stores
+                .iter()
+                .any(|store| matches!(store.cursor, Cursor::Forward { .. }))
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "A forward history cursor needs its current mailbox path",
+            ));
+        }
         let (direction, only_sources) = match sources.continuation.take() {
             Some((direction, pending)) => (direction, Some(pending)),
             None => (read.direction, None),
@@ -498,18 +510,48 @@ impl Sources {
             Direction::Newer => HistoryDirection::Newer,
         };
         let resuming = only_sources.is_some();
-        let page = WorkspaceHistory::load(
-            inbox,
-            &WorkspaceInboxOp::History {
+        let operation = match selection {
+            Some(selection) => WorkspaceInboxOp::SessionHistory {
+                target: SessionHistoryScope {
+                    session: selection.name.clone(),
+                    instance_id: selection.instance.clone(),
+                    sources: sources
+                        .stores
+                        .iter()
+                        .map(|store| {
+                            (
+                                store.source.destination().to_owned(),
+                                SessionHistorySource {
+                                    node: store.source.relative_node(selection),
+                                },
+                            )
+                        })
+                        .collect(),
+                },
                 direction: wire_direction,
                 cursors,
                 only_sources,
             },
-        )?;
-        let any_available = sources.accept_workspace_sources(&page, direction, resuming);
+            None => WorkspaceInboxOp::History {
+                direction: wire_direction,
+                cursors,
+                only_sources,
+            },
+        };
+        let page = WorkspaceHistory::load(inbox, &operation)?;
+        let any_available =
+            sources.accept_workspace_sources(&page, direction, resuming, selection.is_some());
         let more = page.more_newer || sources.continuation.is_some();
         sources.more_newer = more;
-        let page = page.into_page();
+        let page = page.into_page_with(|destination| {
+            selection.and_then(|_| {
+                sources
+                    .stores
+                    .iter()
+                    .find(|store| store.source.destination() == destination)
+                    .map(|store| store.source.clone())
+            })
+        });
         let batch = (any_available || more).then_some(Batch {
             direction,
             messages: page.messages,
@@ -526,6 +568,7 @@ impl Sources {
         page: &WorkspaceHistory,
         direction: Direction,
         resuming: bool,
+        preserve_scope: bool,
     ) -> bool {
         if !resuming {
             self.stores
@@ -548,7 +591,9 @@ impl Sources {
                 });
             }
             let store = &mut self.stores[index];
-            store.source = source;
+            if !preserve_scope {
+                store.source = source;
+            }
             if let Some(cursor) = page.cursors.get(destination) {
                 store.cursor = Cursor::Seek {
                     before: cursor.before_seq,
@@ -681,15 +726,78 @@ mod tests {
             }
         }
         let inbox = Composed::default();
-        let (sources, first) = Sources::fetch_workspace(None, Read::recent(), &inbox).unwrap();
+        let (sources, first) =
+            Sources::fetch_workspace(None, Read::recent(), &inbox, None).unwrap();
         assert!(first.unwrap().more_newer());
         let follow = sources.read(false);
-        let (completed, last) = Sources::fetch_workspace(Some(sources), follow, &inbox).unwrap();
+        let (completed, last) =
+            Sources::fetch_workspace(Some(sources), follow, &inbox, None).unwrap();
         assert!(!last.unwrap().more_newer());
         assert!(completed.has_older());
         assert_eq!(*inbox.0.lock().unwrap(), [None, Some(vec!["b".into()])]);
         assert_eq!(completed.stores.len(), 2);
         assert!(completed.failure_status().is_none());
+    }
+
+    #[test]
+    fn composed_session_history_keeps_existing_write_preference_and_relative_peer() {
+        struct Selected;
+        impl Inbox for Selected {
+            fn supports(&self, _: &Selection) -> bool {
+                true
+            }
+            fn request(&self, _: InboxOp) -> std::io::Result<Response> {
+                panic!("legacy route used")
+            }
+            fn routes(&self) -> std::io::Result<super::super::inbox::InboxRoutes> {
+                Ok(super::super::inbox::InboxRoutes {
+                    local_home: Some("home".into()),
+                    legacy_home: Some("legacy".into()),
+                    destinations: vec!["peer".into(), "legacy".into(), "home".into()],
+                    prefer_node_inbox: true,
+                    ..Default::default()
+                })
+            }
+            fn workspace_inbox(&self, op: &WorkspaceInboxOp) -> std::io::Result<Response> {
+                let WorkspaceInboxOp::SessionHistory { target, .. } = op else {
+                    panic!("expected exact selected scope")
+                };
+                assert_eq!(target.session, "agent");
+                assert_eq!(target.instance_id, "instance");
+                assert_eq!(target.sources["legacy"].node.as_deref(), Some("peer"));
+                assert_eq!(target.sources["peer"].node, None);
+                let row = serde_json::json!({"message_id":"same", "thread_id":"same",
+                    "from":{"alias":"agent"}, "subject":"Subject", "created_at":"2026-12-23T02:00:00Z",
+                    "text":"Reply", "is_read":false});
+                Ok(Response::Value(
+                    serde_json::json!({"messages":[{"source":"legacy","message":row}],
+                    "topics":[], "coverage":{"peer":"ok","legacy":"ok","home":"unavailable"},
+                    "cursors":{"legacy":{"loaded":true,"newest_seq":40}},
+                    "more_newer":false, "default_home":"other"})
+                    .to_string(),
+                ))
+            }
+        }
+        let selection = Selection {
+            name: "agent".into(),
+            instance: "instance".into(),
+            peer: Some("peer".into()),
+        };
+        let (routes, _) =
+            ConversationSources::discover_session_history(&Selected, &selection).unwrap();
+        let initial = Sources::new(routes.unwrap());
+        let (sources, batch) =
+            Sources::fetch_workspace(Some(initial), Read::recent(), &Selected, Some(&selection))
+                .unwrap();
+        let (preferred, ready) = sources.preferred().unwrap();
+        assert!(ready);
+        assert_eq!(preferred.destination(), "peer");
+        let message = batch.unwrap().messages.remove(0);
+        assert_eq!(message.storage_node(), Some("legacy"));
+        assert_eq!(
+            message.source.unwrap().relative_node(&selection).as_deref(),
+            Some("peer")
+        );
     }
 
     struct OldInbox;

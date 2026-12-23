@@ -625,6 +625,7 @@ impl WorkspaceConversation {
                             if discover { None } else { sources.clone() },
                             request,
                             &*inbox,
+                            None,
                         )
                     });
                     match workspace {
@@ -680,9 +681,38 @@ impl WorkspaceConversation {
                                     true,
                                     None,
                                 ),
-                                Ok((Some(mut sources), _)) => {
-                                    let batch = sources.fetch(request, &*inbox, selection.as_ref());
-                                    ConversationReply::Sources(sources, batch)
+                                Ok((Some(mut sources), default)) => {
+                                    let composed = selection.as_ref().map(|selection| {
+                                        history::Sources::fetch_workspace(
+                                            Some(sources.clone()),
+                                            request,
+                                            &*inbox,
+                                            Some(selection),
+                                        )
+                                    });
+                                    match composed {
+                                        Some(Ok((sources, batch))) => {
+                                            ConversationReply::Sources(sources, batch)
+                                        }
+                                        Some(Err(error))
+                                            if error.kind() != std::io::ErrorKind::Unsupported =>
+                                        {
+                                            ConversationReply::History(
+                                                request,
+                                                Err(inbox::Failure {
+                                                    message: error.to_string(),
+                                                    uncertain: false,
+                                                }),
+                                                false,
+                                                default,
+                                            )
+                                        }
+                                        _ => {
+                                            let batch =
+                                                sources.fetch(request, &*inbox, selection.as_ref());
+                                            ConversationReply::Sources(sources, batch)
+                                        }
+                                    }
                                 }
                                 Ok((None, default)) => ConversationReply::History(
                                     request,
