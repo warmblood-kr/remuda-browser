@@ -1163,7 +1163,7 @@ dependencies = [
 [[package]]
 name = "portable-pty"
 version = "0.9.0"
-source = "git+https://github.com/warmblood-kr/remuda.git?rev=66cc6a8600f7706156f9bda2cbc51720384b2af8#66cc6a8600f7706156f9bda2cbc51720384b2af8"
+source = "git+https://github.com/warmblood-kr/remuda.git?rev=89e952d07bdb3f54b6ebfc37cdd043313822f709#89e952d07bdb3f54b6ebfc37cdd043313822f709"
 dependencies = [
  "anyhow",
  "bitflags 1.3.2",
@@ -1294,7 +1294,7 @@ checksum = "dc897dd8d9e8bd1ed8cdad82b5966c3e0ecae09fb1907d58efaa013543185d0a"
 [[package]]
 name = "remuda-client-core"
 version = "0.1.0"
-source = "git+https://github.com/warmblood-kr/remuda.git?rev=66cc6a8600f7706156f9bda2cbc51720384b2af8#66cc6a8600f7706156f9bda2cbc51720384b2af8"
+source = "git+https://github.com/warmblood-kr/remuda.git?rev=89e952d07bdb3f54b6ebfc37cdd043313822f709#89e952d07bdb3f54b6ebfc37cdd043313822f709"
 dependencies = [
  "base64",
  "getrandom 0.3.4",
@@ -1313,7 +1313,7 @@ dependencies = [
 [[package]]
 name = "remuda-core"
 version = "0.1.0"
-source = "git+https://github.com/warmblood-kr/remuda.git?rev=66cc6a8600f7706156f9bda2cbc51720384b2af8#66cc6a8600f7706156f9bda2cbc51720384b2af8"
+source = "git+https://github.com/warmblood-kr/remuda.git?rev=89e952d07bdb3f54b6ebfc37cdd043313822f709#89e952d07bdb3f54b6ebfc37cdd043313822f709"
 dependencies = [
  "base64",
  "serde",
@@ -1324,7 +1324,7 @@ dependencies = [
 [[package]]
 name = "remuda-node"
 version = "0.1.0"
-source = "git+https://github.com/warmblood-kr/remuda.git?rev=66cc6a8600f7706156f9bda2cbc51720384b2af8#66cc6a8600f7706156f9bda2cbc51720384b2af8"
+source = "git+https://github.com/warmblood-kr/remuda.git?rev=89e952d07bdb3f54b6ebfc37cdd043313822f709#89e952d07bdb3f54b6ebfc37cdd043313822f709"
 dependencies = [
  "base64",
  "chacha20poly1305",
@@ -2044,7 +2044,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "vt100"
 version = "0.16.2"
-source = "git+https://github.com/warmblood-kr/remuda.git?rev=66cc6a8600f7706156f9bda2cbc51720384b2af8#66cc6a8600f7706156f9bda2cbc51720384b2af8"
+source = "git+https://github.com/warmblood-kr/remuda.git?rev=89e952d07bdb3f54b6ebfc37cdd043313822f709#89e952d07bdb3f54b6ebfc37cdd043313822f709"
 dependencies = [
  "itoa",
  "unicode-width 0.2.2",
