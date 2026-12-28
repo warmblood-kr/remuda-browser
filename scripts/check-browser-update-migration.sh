@@ -33,16 +33,16 @@ cleanup() {
   rm -rf "$scope"
 }
 trap cleanup EXIT
-mkdir -p "$scope"/{bin,home,conf,data,state,cache,r,fixture}
+mkdir -p "$scope"/{bin,conf,data,state,cache,r,fixture}
 node_files=(remuda remuda-daemon remuda-session-host)
 for file in "${node_files[@]}"; do cp "$node_bin/$file$suffix" "$scope/bin/"; done
-export HOME="$scope/home" XDG_CONFIG_HOME="$scope/conf" XDG_DATA_HOME="$scope/data"
+rustc --edition 2021 "$script_dir/installer-download-fixture.rs" -o "$scope/bin/curl$suffix"
+export XDG_CONFIG_HOME="$scope/conf" XDG_DATA_HOME="$scope/data"
 export XDG_STATE_HOME="$scope/state" XDG_CACHE_HOME="$scope/cache" REMUDA_RUNTIME_DIR="$scope/r"
 export REMUDA_NO_UPDATE_CHECK=1 REMUDA_NO_TUI_INSTALL_PROMPT=1
 export REMUDA_MIGRATION_FIXTURE="$scope/fixture"
 if [[ -n $suffix ]]; then
   export LOCALAPPDATA=$(cygpath -w "$scope/data")
-  export USERPROFILE=$(cygpath -w "$scope/home")
   export REMUDA_RUNTIME_DIR=$(cygpath -w "$scope/r")
   export XDG_CONFIG_HOME=$(cygpath -w "$scope/conf")
   export XDG_DATA_HOME=$(cygpath -w "$scope/data")
@@ -50,7 +50,6 @@ if [[ -n $suffix ]]; then
   export XDG_CACHE_HOME=$(cygpath -w "$scope/cache")
   export REMUDA_MIGRATION_FIXTURE=$(cygpath -w "$scope/fixture")
 fi
-rustc --edition 2021 "$script_dir/installer-download-fixture.rs" -o "$scope/bin/curl$suffix"
 export PATH="$scope/bin:$PATH"
 mkdir "$scope/fixture/legacy"
 cp "$previous/"* "$scope/fixture/legacy/"
