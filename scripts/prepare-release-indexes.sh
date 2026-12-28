@@ -25,15 +25,29 @@ for app in browser tui tray; do
   printf '{}\n' > "$rows"
   for target in "${targets[@]}"; do
     artifact="$packages/browser-packages-$target"
-    test "$(cat "$artifact/BUILD")" = "$version+$build"
+    if [[ "$(cat "$artifact/BUILD")" != "$version+$build" ]]; then
+      printf 'Unexpected build identity for %s\n' "$target" >&2
+      exit 1
+    fi
     suffix=
     if [[ $target == *-windows-* ]]; then suffix=.exe; fi
     executable="remuda-$app-$target$suffix"
     archive="remuda-$app-$target.tar.gz"
     for asset in "$executable" "$archive"; do
-      test -s "$artifact/$asset"
-      sha=$(cd "$artifact" && sha256sum -- "$asset")
-      grep -Fx -- "$sha" "$artifact/SHA256SUMS" >/dev/null
+      if [[ ! -s "$artifact/$asset" ]]; then
+        printf 'Missing or empty artifact %s\n' "$asset" >&2
+        exit 1
+      fi
+      expected=$(awk -v name="$asset" '{
+        sub(/^\*/, "", $2)
+        sub(/\r$/, "", $2)
+        if ($2 == name) print $1
+      }' "$artifact/SHA256SUMS")
+      actual=$(sha256sum -- "$artifact/$asset" | cut -d ' ' -f 1)
+      if [[ "$actual" != "$expected" ]]; then
+        printf 'Checksum mismatch for %s\n' "$asset" >&2
+        exit 1
+      fi
     done
     jq --arg target "$target" --arg version "$version" --arg build "$version+$build" \
       --arg digest "$(sha256sum "$artifact/$executable" | cut -d ' ' -f 1)" \

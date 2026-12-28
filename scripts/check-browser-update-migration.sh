@@ -21,28 +21,31 @@ script_dir=$(cd "$(dirname "$0")" && pwd -P)
 node_bin=$(cd "${1:?Pass the exact Node binary directory}" && pwd -P)
 previous=$(cd "${2:?Pass the verified previous asset directory}" && pwd -P)
 candidate=$(cd "${3:?Pass the candidate asset directory}" && pwd -P)
+channel=${4:-nightly}
+case "$channel" in stable|nightly) ;; *) exit 2 ;; esac
 scope=$(mktemp -d "$temp/rmb.XXXXXX")
 cli="$scope/bin/remuda$suffix"
-server="browser-migration-${scope##*.}"
+# The installed GUI worker uses the default server inside this private runtime.
+server=default
 daemon_pid=
 cleanup() {
   if [[ -n $daemon_pid ]]; then
-    "$cli" -s "$server" stop --force --yes >/dev/null 2>&1 || kill "$daemon_pid" 2>/dev/null || true
+    "$cli" -s "$server" stop --force >/dev/null 2>&1 || kill "$daemon_pid" 2>/dev/null || true
     wait "$daemon_pid" 2>/dev/null || true
   fi
   rm -rf "$scope"
 }
 trap cleanup EXIT
-mkdir -p "$scope"/{bin,home,conf,data,state,cache,r,fixture}
+mkdir -p "$scope"/{bin,conf,data,state,cache,r,fixture}
 node_files=(remuda remuda-daemon remuda-session-host)
 for file in "${node_files[@]}"; do cp "$node_bin/$file$suffix" "$scope/bin/"; done
-export HOME="$scope/home" XDG_CONFIG_HOME="$scope/conf" XDG_DATA_HOME="$scope/data"
+rustc --edition 2021 "$script_dir/installer-download-fixture.rs" -o "$scope/bin/curl$suffix"
+export XDG_CONFIG_HOME="$scope/conf" XDG_DATA_HOME="$scope/data"
 export XDG_STATE_HOME="$scope/state" XDG_CACHE_HOME="$scope/cache" REMUDA_RUNTIME_DIR="$scope/r"
 export REMUDA_NO_UPDATE_CHECK=1 REMUDA_NO_TUI_INSTALL_PROMPT=1
 export REMUDA_MIGRATION_FIXTURE="$scope/fixture"
 if [[ -n $suffix ]]; then
   export LOCALAPPDATA=$(cygpath -w "$scope/data")
-  export USERPROFILE=$(cygpath -w "$scope/home")
   export REMUDA_RUNTIME_DIR=$(cygpath -w "$scope/r")
   export XDG_CONFIG_HOME=$(cygpath -w "$scope/conf")
   export XDG_DATA_HOME=$(cygpath -w "$scope/data")
@@ -50,12 +53,11 @@ if [[ -n $suffix ]]; then
   export XDG_CACHE_HOME=$(cygpath -w "$scope/cache")
   export REMUDA_MIGRATION_FIXTURE=$(cygpath -w "$scope/fixture")
 fi
-rustc --edition 2021 "$script_dir/installer-download-fixture.rs" -o "$scope/bin/curl$suffix"
 export PATH="$scope/bin:$PATH"
 mkdir "$scope/fixture/legacy"
 cp "$previous/"* "$scope/fixture/legacy/"
 run() { "$cli" -s "$server" "$@"; }
-run daemon > "$scope/daemon.log" 2>&1 &
+"$cli" -s "$server" daemon > "$scope/daemon.log" 2>&1 &
 daemon_pid=$!
 ready() {
   local status
@@ -94,12 +96,18 @@ checkout() {
   build=$(jq -er '.active.build' "$selection")
   asset="$store/builds/build-$build/$active$suffix"
   cmp "$directory/remuda-$app-$target$suffix" "$asset"
-  if [[ $app == browser ]]; then test "$("$asset" --internal-build-id)" = "$build";
-  else test "$("$asset" --version)" = "remuda-tui $build"; fi
+  if [[ $app == browser ]]; then
+    test "$("$asset" --internal-build-id)" = "$build"
+    "$asset" --internal-list-worker | jq -e --arg id "$identity" \
+      'any(.[]; .name == "migration-proof" and .instance_id == $id and .alive)' >/dev/null
+    "$asset" --internal-nodes-worker | jq -e '. == []' >/dev/null
+  else
+    test "$("$asset" --version)" = "remuda-tui $build"
+  fi
 }
 
 for app in browser tui; do
-  run app "$app" install --channel nightly
+  run app "$app" install --channel "$channel"
   checkout "$app" "$previous"
 done
 mkdir "$scope/fixture/browser"
@@ -108,8 +116,8 @@ for app in browser tui; do
   build=$(cat "$candidate/BUILD")
   asset="remuda-$app-$target$suffix"
   hash=$(digest "$candidate/$asset")
-  jq -n --arg version "$version" --arg build "$build" --arg sha "${hash%% *}" --arg target "$target" \
-    '{schema:1,nightly:{($target):{version:$version,build:$build,sha256:$sha}}}' \
+  jq -n --arg channel "$channel" --arg version "$version" --arg build "$build" --arg sha "${hash%% *}" --arg target "$target" \
+    '{schema:1,($channel):{($target):{version:$version,build:$build,sha256:$sha}}}' \
     > "$scope/fixture/browser/$app-latest.json"
   cp "$candidate/$asset" "$scope/fixture/browser/$asset"
   run app "$app" upgrade

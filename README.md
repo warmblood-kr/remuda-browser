@@ -38,3 +38,17 @@ bash scripts/check-browser-update-migration.sh NODE_BIN OLD_ASSETS CANDIDATE_ASS
 The migration fixture uses a test-only HTTPS command adapter and a private
 Node runtime directory. It verifies the old and Browser-owned asset routes,
 the active executable bytes, and rollback across one live session.
+
+The candidate workflow prepares all three installer indexes from one shared
+build identity. Its Actions artifacts are the input to publication. To
+compare a stable package before publishing, dispatch the workflow with the
+desired stable version. Without a stable version it verifies the nightly
+upgrade path. Candidate runs never advance the public installer indexes.
+
+## Standalone Tray
+
+The native Tray package can be used on its own. A compatible Remuda CLI
+installs it with `remuda app tray install` and launches it with
+`remuda tray`. The portable archive also contains a directly runnable Tray.
+It discovers the Browser and Node independently. After selecting a Tray
+update or rollback, quit and reopen only the Tray.
