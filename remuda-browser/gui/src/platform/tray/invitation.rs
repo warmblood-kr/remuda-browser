@@ -59,7 +59,7 @@ pub(super) fn open() {
         );
         app.on_window_closed(|app, _| app.quit()).detach();
         crate::workspace::activate_when_opened(app, opened, |app, error| {
-            remuda::workspace::desktop_tray::show_error(
+            remuda_tray::show_error(
                 TITLE,
                 format!("Could not open the invitation window. {error}"),
             );
