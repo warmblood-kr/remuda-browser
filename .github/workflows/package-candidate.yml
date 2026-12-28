@@ -1,0 +1,83 @@
+name: Browser package candidates
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [devel]
+    paths:
+      - '.github/workflows/package-candidate.yml'
+      - 'remuda-browser/**'
+      - 'scripts/*workspace*.sh'
+      - 'scripts/build-desktop-packages.sh'
+      - 'scripts/node-source.sh'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, runner: macos-15 }
+          - { target: x86_64-pc-windows-msvc, runner: windows-latest }
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-22.04 }
+          - { target: aarch64-linux-android, runner: ubuntu-22.04 }
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Windows'
+        name: Locate the Windows shader compiler
+        shell: pwsh
+        run: |
+          $fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\fxc.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$fxc) { throw 'Windows SDK shader compiler fxc.exe was not found' }
+          "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
+      - uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779
+        if: matrix.target == 'aarch64-linux-android'
+        id: ndk
+        with:
+          ndk-version: r27d
+      - if: matrix.target == 'aarch64-linux-android'
+        name: Configure the Termux linker
+        shell: bash
+        env:
+          NDK: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euo pipefail
+          toolchain="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          linker="$toolchain/aarch64-linux-android24-clang"
+          {
+            echo "CC_aarch64_linux_android=$linker"
+            echo "AR_aarch64_linux_android=$toolchain/llvm-ar"
+            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$linker"
+          } >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          key: browser-package-${{ matrix.target }}
+          workspaces: |
+            remuda-browser/gui -> ../../target/distribution
+            remuda-browser/tui -> ../../target/distribution
+            remuda-browser/tray -> ../../target/distribution
+          env-vars: GPUI_FXC_PATH
+          cache-bin: false
+      - name: Build and check installable artifacts
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          rustup target add "$TARGET"
+          base=$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' remuda-browser/gui/Cargo.toml)
+          [[ "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          export REMUDA_VERSION="$base-nightly.$(date -u +%Y%m%d%H%M%S).${GITHUB_SHA:0:7}"
+          export REMUDA_BUILD="gha.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT.$GITHUB_SHA"
+          bash scripts/build-desktop-packages.sh "$TARGET" "$PWD/browser-dist"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: browser-packages-${{ matrix.target }}
+          path: browser-dist/
+          if-no-files-found: error
