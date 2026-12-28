@@ -47,8 +47,8 @@ for app in "${apps[@]}"; do
     rm -rf "$stage"
     trap - EXIT
   else
-    "${build[@]}" --features remuda/workspace-dist
-    bash scripts/package-workspace.sh "$binary" "$build_id" "$archive" "$manifest"
+    "${build[@]}" --features workspace-dist
+    bash scripts/package-workspace.sh "$binary" "$build_id" "$archive"
     if [[ $target != aarch64-linux-android ]]; then
       bash scripts/check-workspace-dist.sh "$archive" "$binary" "$build_id"
     fi

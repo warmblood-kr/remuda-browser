@@ -1382,11 +1382,21 @@ dependencies = [
  "remuda-client-core",
  "remuda-core",
  "remuda-node",
+ "remuda-workspace-policy",
  "serde",
  "serde_json",
  "unicode-segmentation",
  "unicode-width 0.2.2",
  "vt100",
+]
+
+[[package]]
+name = "remuda-workspace-policy"
+version = "0.1.0"
+dependencies = [
+ "mlua",
+ "remuda-client-core",
+ "remuda-core",
 ]
 
 [[package]]

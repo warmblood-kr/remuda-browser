@@ -4,11 +4,10 @@ Remuda Browser contains the graphical and terminal clients, including the
 shared desktop and mobile GUI. It connects to a local Remuda Node, a paired
 gateway, or an SSH destination using the existing runtime contracts.
 
-This standalone checkout pins a Remuda revision in the three Cargo manifests
-and their lockfiles. The temporary Node library dependency carries the
-existing client adapters, Tray integration and TUI implementation during
-extraction. Controller archives and integration fixtures use that same
-resolved revision.
+This standalone checkout pins its Node and protocol dependencies by revision.
+The GUI and TUI share Browser's Lua presentation policy and keep their own
+view implementations. Packaged view controllers are built from the same
+Browser source as the executables.
 
 ## macOS development smoke
 

@@ -56,6 +56,8 @@ jobs:
       - name: Test the Browser-owned TUI with its pinned Node
         shell: bash
         run: bash scripts/check-tui-view.sh
+      - name: Test Browser-owned Lua presentation policy
+        run: cargo test --locked --manifest-path remuda-browser/workspace-policy/Cargo.toml
       - name: Verify standalone launchers
         shell: bash
         run: |

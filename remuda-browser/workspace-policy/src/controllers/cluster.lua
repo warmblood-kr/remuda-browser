@@ -1,0 +1,3 @@
+local actions = ...
+actions["cluster.failed"] = "cluster.list"
+actions["node.open"] = "node.dismiss_sidebar"

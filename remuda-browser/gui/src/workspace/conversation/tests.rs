@@ -151,7 +151,7 @@ fn session_open_policy_routes_sidebar_click_and_enter(cx: &mut TestAppContext) {
             message: json!({}),
         });
         gui.session_open_policy =
-            remuda::workspace::presentation_policy::Policy::new(Some(policy.clone()));
+            remuda_workspace_policy::Policy::new(Some(policy.clone()));
         gui
     });
     cx.simulate_resize(gpui::size(px(1100.), px(620.)));
@@ -205,7 +205,7 @@ fn session_open_policy_routes_sidebar_click_and_enter(cx: &mut TestAppContext) {
     .unwrap();
     view.update_in(cx, |gui, window, cx| {
         gui.alert_policy =
-            remuda::workspace::presentation_policy::Policy::new(Some(policy.clone()));
+            remuda_workspace_policy::Policy::new(Some(policy.clone()));
         gui.select_conversation(false, window, cx);
         assert!(gui.open_session_alert(None, "agent", "test-instance", window, cx));
         assert!(gui.showing_conversation(window));
@@ -780,7 +780,7 @@ fn notification_controller_waits_then_focuses_only_an_empty_draft(cx: &mut TestA
     // An earlier prompt cannot navigate after a later activation supersedes it.
     view.update_in(cx, |gui, window, cx| {
         gui.conversation.reply_policy =
-            remuda::workspace::presentation_policy::Policy::new(Some(file.clone()));
+            remuda_workspace_policy::Policy::new(Some(file.clone()));
         gui.open_notified_reply("inquiry".into(), "older".into(), source.clone(), window, cx);
         gui.conversation.activation += 1;
     });
@@ -790,7 +790,7 @@ fn notification_controller_waits_then_focuses_only_an_empty_draft(cx: &mut TestA
     for answer in ["Cancel", "Open"] {
         view.update_in(cx, |gui, window, cx| {
             gui.conversation.reply_policy =
-                remuda::workspace::presentation_policy::Policy::new(Some(file.clone()));
+                remuda_workspace_policy::Policy::new(Some(file.clone()));
             gui.open_notified_reply("inquiry".into(), "older".into(), source.clone(), window, cx);
         });
         cx.run_until_parked();
@@ -911,7 +911,7 @@ fn notification_session_policy_reuses_only_the_exact_open_thread(cx: &mut TestAp
         );
         gui.conversation = WorkspaceConversation::with_inbox(inbox);
         gui.conversation.reply_policy =
-            remuda::workspace::presentation_policy::Policy::new(Some(policy.clone()));
+            remuda_workspace_policy::Policy::new(Some(policy.clone()));
         gui
     });
     view.update_in(cx, |gui, window, cx| {
@@ -1033,7 +1033,7 @@ fn exercise_review(cx: &mut TestAppContext, case: ReviewCase) {
         ReviewCase::FocusDocument | ReviewCase::CancelPending | ReviewCase::Compact
     );
     let review_policy = || {
-        use remuda::workspace::presentation_policy::Policy;
+        use remuda_workspace_policy::Policy;
         if bundled {
             Policy::bundled()
         } else {
