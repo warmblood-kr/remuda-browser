@@ -75,6 +75,7 @@ wry = "0.57.3"
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 qrcodegen = "=1.8.0"
+remuda-tray = { path = "../tray" }
 
 [target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
 gpui-kit = { version = "=0.13.0", default-features = false, features = ["component"] }

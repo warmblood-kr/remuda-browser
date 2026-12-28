@@ -7110,6 +7110,7 @@ dependencies = [
  "remuda-client-core",
  "remuda-core",
  "remuda-node",
+ "remuda-tray",
  "remuda-workspace-policy",
  "scraper",
  "security-framework",
@@ -7204,6 +7205,19 @@ dependencies = [
  "vte",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "remuda-tray"
+version = "0.1.0"
+dependencies = [
+ "clipboard-win",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "remuda-node",
+ "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
