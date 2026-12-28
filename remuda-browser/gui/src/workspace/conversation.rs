@@ -606,8 +606,8 @@ impl WorkspaceConversation {
                         Err(error) => ConversationReply::Mail(request, None, Err(error)),
                     }
                 }
-                ConversationRequest::ScopedMail(request) => {
-                    let result = request.execute(&*inbox);
+                ConversationRequest::ScopedMail(mut request) => {
+                    let result = request.submit_forward(&*inbox, true);
                     ConversationReply::Mail(
                         request.request().clone(),
                         Some(Box::new(request)),
@@ -3066,12 +3066,13 @@ impl LocalGui {
                     }))
                     .when_some(state.pending_write.as_ref(), |pane, pending| {
                         let pending = pending.clone();
+                        let label = if pending.uses_forward_confirmation() {
+                            "Check Forward status"
+                        } else {
+                            "Retry original message"
+                        };
                         pane.child(
-                            action_button(
-                                "conversation-retry-send",
-                                "Retry original message",
-                                false,
-                            )
+                            action_button("conversation-retry-send", label, false)
                             .disabled(busy || !current)
                             .on_click(cx.listener(
                                 move |this, _, window, cx| {
