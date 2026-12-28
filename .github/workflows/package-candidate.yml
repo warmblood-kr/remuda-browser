@@ -6,13 +6,19 @@ on:
     branches: [devel]
     paths:
       - '.github/workflows/package-candidate.yml'
-      - 'remuda-browser/**'
+      - 'remuda-browser/tray/**'
+      - 'scripts/check-browser-update-migration.sh'
+      - 'scripts/installer-download-fixture.rs'
       - 'scripts/*workspace*.sh'
       - 'scripts/build-desktop-packages.sh'
       - 'scripts/node-source.sh'
 
 permissions:
   contents: read
+
+concurrency:
+  group: browser-package-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   package:
@@ -76,6 +82,42 @@ jobs:
           export REMUDA_VERSION="$base-nightly.$(date -u +%Y%m%d%H%M%S).${GITHUB_SHA:0:7}"
           export REMUDA_BUILD="gha.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT.$GITHUB_SHA"
           bash scripts/build-desktop-packages.sh "$TARGET" "$PWD/browser-dist"
+      - uses: actions/checkout@v4
+        if: runner.os == 'macOS' || runner.os == 'Windows'
+        with:
+          repository: warmblood-kr/remuda
+          ref: b83a3b6555f5e7406b9a8bfa157415334b757876
+          path: node-migration
+          persist-credentials: false
+      - name: Verify install, update, and rollback with the exact Node
+        if: runner.os == 'macOS' || runner.os == 'Windows'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          cargo build --locked --manifest-path node-migration/Cargo.toml -p remuda-node \
+            --bin remuda --bin remuda-daemon --bin remuda-session-host
+          mkdir prior
+          suffix=
+          if [[ "$RUNNER_OS" == Windows ]]; then suffix=.exe; fi
+          for app in browser tui; do
+            curl --proto '=https' --proto-redir '=https' -fsSL --max-time 60 \
+              "https://warmblood-kr.github.io/remuda/$app-latest.json" -o "prior/$app-latest.json"
+            version=$(jq -er --arg target "$TARGET" '.nightly[$target].version' "prior/$app-latest.json")
+            digest=$(jq -er --arg target "$TARGET" '.nightly[$target].sha256' "prior/$app-latest.json")
+            tag="browser-$version"
+            if [[ "$app" == tui ]]; then tag="browser-tui-$version"; fi
+            asset="remuda-$app-$TARGET$suffix"
+            curl --proto '=https' --proto-redir '=https' -fsSL --max-time 180 \
+              "https://github.com/warmblood-kr/remuda/releases/download/$tag/$asset" -o "prior/$asset"
+            if command -v sha256sum >/dev/null; then
+              printf '%s  %s\n' "$digest" "prior/$asset" | sha256sum -c -
+            else
+              printf '%s  %s\n' "$digest" "prior/$asset" | shasum -a 256 -c -
+            fi
+          done
+          bash scripts/check-browser-update-migration.sh node-migration/target/debug prior browser-dist
       - uses: actions/upload-artifact@v4
         with:
           name: browser-packages-${{ matrix.target }}
