@@ -808,39 +808,4 @@ pub(super) fn message_actions(
         })
 }
 
-pub(super) fn can_reply_all(message: &Message) -> bool {
-    message.receipt_of.is_none() && !message.recipients.is_empty()
-}
-
-/// Prefer the canonical group envelope. A participant's mailbox may only
-/// contain replies, so use its first visible group envelope or loaded history.
-pub(super) fn reply_parent<'a>(
-    topics: &'a [inbox::TopicSummary],
-    messages: &'a [Message],
-    previous: Option<&'a Message>,
-    thread: &str,
-    source: Option<&inbox::InboxSource>,
-) -> Option<&'a Message> {
-    previous
-        .into_iter()
-        .chain(topics.iter().flat_map(|topic| {
-            topic
-                .reply_anchor
-                .iter()
-                .chain(&topic.root)
-                .chain(&topic.first_visible)
-        }))
-        .chain(messages)
-        .filter(|message| {
-            message.thread_id == thread
-                && message.storage_node() == source.map(inbox::InboxSource::destination)
-                && can_reply_all(message)
-        })
-        // Keep the same envelope unless history provides a more complete audience.
-        .min_by_key(|message| {
-            (
-                message.message_id != thread || message.in_reply_to_id().is_some(),
-                std::cmp::Reverse(message.recipients.len()),
-            )
-        })
-}
+pub(super) use inbox::{can_reply_all, group_reply_parent as reply_parent};
