@@ -1378,6 +1378,7 @@ dependencies = [
  "interprocess",
  "libc",
  "mlua",
+ "portable-pty",
  "remuda-client-core",
  "remuda-core",
  "remuda-node",
