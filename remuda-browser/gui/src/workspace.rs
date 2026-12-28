@@ -142,7 +142,7 @@ enum TreeRow {
 }
 
 struct LocalGui {
-    view_preferences: remuda::workspace::presentation_policy::ViewPreferences,
+    view_preferences: remuda_workspace_policy::ViewPreferences,
     _refresh_task: Option<gpui::Task<()>>,
     platform: WorkspacePlatform,
     terminal: WorkspaceTerminal,
@@ -161,8 +161,8 @@ struct LocalGui {
     sidebar_touch_resize: bool,
     document_split: document_split::DocumentSplit,
     conversation: conversation::WorkspaceConversation,
-    alert_policy: remuda::workspace::presentation_policy::Policy,
-    session_open_policy: remuda::workspace::presentation_policy::Policy,
+    alert_policy: remuda_workspace_policy::Policy,
+    session_open_policy: remuda_workspace_policy::Policy,
     threads_view: conversation::overview::ThreadsView,
     sidebar: sidebar::SidebarNavigation,
     sidebar_menu_focus: Option<gpui::FocusHandle>,
@@ -253,7 +253,7 @@ impl LocalGui {
         node_operations: Option<Arc<dyn NodeOperations>>,
     ) -> Self {
         let (preview_sender, preview_results) = mpsc::channel();
-        let policy = remuda::workspace::presentation_policy::Policy::layout();
+        let policy = remuda_workspace_policy::Policy::layout();
         let view_preferences = policy.view_preferences(platform.touch_dividers);
         let hints = policy.layout_hints(platform.touch_dividers);
         Self {
@@ -289,10 +289,10 @@ impl LocalGui {
                 hints,
             ),
             conversation: conversation::WorkspaceConversation::unavailable(),
-            alert_policy: remuda::workspace::presentation_policy::Policy::from_variable(
+            alert_policy: remuda_workspace_policy::Policy::from_variable(
                 "REMUDA_BROWSER_ALERT_LUA",
             ),
-            session_open_policy: remuda::workspace::presentation_policy::Policy::from_variable(
+            session_open_policy: remuda_workspace_policy::Policy::from_variable(
                 "REMUDA_BROWSER_SESSION_OPEN_LUA",
             ),
             threads_view: Default::default(),
@@ -527,7 +527,7 @@ impl LocalGui {
     }
 
     fn apply_session_open_policy(&mut self, window: &Window) -> bool {
-        use remuda::workspace::presentation_policy::{SessionOpen, SessionOpenIntent};
+        use remuda_workspace_policy::{SessionOpen, SessionOpenIntent};
 
         self.conversation.policy_mode = None;
         let can_open_chat = self.selection.as_ref().is_some_and(|selection| {
@@ -1176,7 +1176,7 @@ impl LocalGui {
         };
         let acknowledged = self.line_submission.settle(outcome);
         if let Some(notice) =
-            remuda::workspace::presentation_policy::Policy::recovery().line_notice(outcome)
+            remuda_workspace_policy::Policy::recovery().line_notice(outcome)
         {
             self.suspend_input();
             self.live_notice = Some(notice);
@@ -1689,7 +1689,7 @@ pub(crate) fn apply_theme(window: &mut Window, cx: &mut App) {
         let preference = if path.exists() {
             saved
         } else {
-            match remuda::workspace::presentation_policy::Policy::layout()
+            match remuda_workspace_policy::Policy::layout()
                 .view_preferences(WorkspacePlatform::current().touch_dividers)
                 .dark
             {

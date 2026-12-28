@@ -1,6 +1,6 @@
 use crate::theme::theme;
 use gpui::{div, prelude::*, px, rgb, Div, MouseButton, MouseMoveEvent, Stateful};
-use remuda::workspace::presentation_policy::{LayoutHints, Policy};
+use remuda_workspace_policy::{LayoutHints, Policy};
 
 const MIN_PANE_WIDTH: f32 = 180.;
 

@@ -584,7 +584,7 @@ impl Pairing {
                                     .profiles
                                     .selected()
                                     .is_some_and(|p| p.address == address)
-                                && remuda::workspace::presentation_policy::Navigation::ConnectFailed
+                                && remuda_workspace_policy::Navigation::ConnectFailed
                                     .choose()
                             {
                                 view.open_form(view.profiles.selected().cloned(), window, cx);

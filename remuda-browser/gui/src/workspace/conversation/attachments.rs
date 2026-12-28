@@ -184,7 +184,7 @@ impl LocalGui {
                         }
                         Ok(None) => None,
                         Err(error) => {
-                            let guide = remuda::workspace::presentation_policy::Navigation::AttachmentFailed {
+                            let guide = remuda_workspace_policy::Navigation::AttachmentFailed {
                                 has_others: !state.attachments.is_empty(),
                             }.choose();
                             Some(Notice::Status(if guide {

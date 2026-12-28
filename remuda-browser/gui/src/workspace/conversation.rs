@@ -31,7 +31,7 @@ use gpui_kit::{
     },
 };
 use inbox::{ConversationSources, Inbox, InboxSource, Message, Page, Request, ScopedRequest};
-use remuda::workspace::presentation_policy::{
+use remuda_workspace_policy::{
     DraftController, DraftFacts, DraftSnapshot, DraftTarget, ReviewExit, ReviewPresentation,
     ReviewStart,
 };
@@ -93,12 +93,12 @@ impl ConversationOwner {
 pub(super) struct WorkspaceConversation {
     inbox: Option<Arc<dyn Inbox>>,
     activation: u64,
-    reply_policy: remuda::workspace::presentation_policy::Policy,
-    review_policy: remuda::workspace::presentation_policy::Policy,
+    reply_policy: remuda_workspace_policy::Policy,
+    review_policy: remuda_workspace_policy::Policy,
     pending_review: Option<PendingReview>,
     displayed_review: Option<(u64, PendingReview)>,
     preference: Option<bool>,
-    pub(super) modes: remuda::workspace::presentation_policy::ModeHistory,
+    pub(super) modes: remuda_workspace_policy::ModeHistory,
     pub(super) policy_mode: Option<bool>,
     states: HashMap<ConversationOwner, Conversation>,
     open_threads: HashMap<ThreadOrigin, ThreadKey>,
@@ -331,7 +331,7 @@ struct Timeline {
     latest_pull: Option<Pixels>,
     reveal_sent: Option<SentMessage>,
     notification_message: Option<String>,
-    notification_route: Option<remuda::workspace::presentation_policy::NotificationRoute>,
+    notification_route: Option<remuda_workspace_policy::NotificationRoute>,
     activated_at: Option<Instant>,
     notification_request: Option<ScopedRequest>,
     notification_scroll: Rc<Cell<bool>>,
@@ -372,10 +372,10 @@ impl WorkspaceConversation {
         Self {
             inbox: None,
             activation: 0,
-            reply_policy: remuda::workspace::presentation_policy::Policy::from_variable(
+            reply_policy: remuda_workspace_policy::Policy::from_variable(
                 "REMUDA_BROWSER_REPLY_OPEN_LUA",
             ),
-            review_policy: remuda::workspace::presentation_policy::Policy::from_variable(
+            review_policy: remuda_workspace_policy::Policy::from_variable(
                 "REMUDA_BROWSER_REVIEW_LUA",
             ),
             pending_review: None,
@@ -2116,7 +2116,7 @@ impl LocalGui {
         self.finish_review();
         self.schedules.clear();
         self.threads_view.unread_only =
-            remuda::workspace::presentation_policy::Navigation::Threads {
+            remuda_workspace_policy::Navigation::Threads {
                 unread_only: self.threads_view.unread_only,
             }
             .choose();
@@ -2223,7 +2223,7 @@ impl LocalGui {
         thread_id: String,
         message_id: String,
         source: InboxSource,
-        route: remuda::workspace::presentation_policy::NotificationRoute,
+        route: remuda_workspace_policy::NotificationRoute,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2821,7 +2821,7 @@ impl LocalGui {
             });
             state.group = None;
             state.notice = None;
-            if (remuda::workspace::presentation_policy::Navigation::Reply {
+            if (remuda_workspace_policy::Navigation::Reply {
                 group: group::can_reply_all(message),
             })
             .choose()
