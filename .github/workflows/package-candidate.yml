@@ -2,6 +2,11 @@ name: Browser package candidates
 
 on:
   workflow_dispatch:
+    inputs:
+      stable_version:
+        description: Stable version to package as a candidate
+        required: false
+        type: string
   pull_request:
     branches: [devel]
     paths:
@@ -12,6 +17,8 @@ on:
       - 'scripts/*workspace*.sh'
       - 'scripts/build-desktop-packages.sh'
       - 'scripts/node-source.sh'
+      - 'scripts/browser-release-index.jq'
+      - 'scripts/prepare-release-indexes.sh'
 
 permissions:
   contents: read
@@ -21,7 +28,38 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      channel: ${{ steps.build.outputs.channel }}
+      version: ${{ steps.build.outputs.version }}
+      build: ${{ steps.build.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: build
+        shell: bash
+        env:
+          STABLE_VERSION: ${{ inputs.stable_version }}
+        run: |
+          set -euo pipefail
+          base=$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' remuda-browser/gui/Cargo.toml)
+          [[ "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ -n "$STABLE_VERSION" ]]; then
+            [[ "$STABLE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            channel=stable
+            version=$STABLE_VERSION
+          else
+            channel=nightly
+            version="$base-nightly.$(date -u +%Y%m%d%H%M%S).${GITHUB_SHA:0:7}"
+          fi
+          {
+            printf 'channel=%s\n' "$channel"
+            printf 'version=%s\n' "$version"
+            printf 'build=gha.%s.%s.%s\n' "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA"
+          } >> "$GITHUB_OUTPUT"
+
   package:
+    needs: plan
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -74,23 +112,21 @@ jobs:
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
+          REMUDA_VERSION: ${{ needs.plan.outputs.version }}
+          REMUDA_BUILD: ${{ needs.plan.outputs.build }}
         run: |
           set -euo pipefail
           rustup target add "$TARGET"
-          base=$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' remuda-browser/gui/Cargo.toml)
-          [[ "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          export REMUDA_VERSION="$base-nightly.$(date -u +%Y%m%d%H%M%S).${GITHUB_SHA:0:7}"
-          export REMUDA_BUILD="gha.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT.$GITHUB_SHA"
           bash scripts/build-desktop-packages.sh "$TARGET" "$PWD/browser-dist"
       - uses: actions/checkout@v4
-        if: runner.os == 'macOS' || runner.os == 'Windows'
+        if: needs.plan.outputs.channel == 'nightly' && (runner.os == 'macOS' || runner.os == 'Windows')
         with:
           repository: warmblood-kr/remuda
           ref: b83a3b6555f5e7406b9a8bfa157415334b757876
           path: node-migration
           persist-credentials: false
       - name: Verify install, update, and rollback with the exact Node
-        if: runner.os == 'macOS' || runner.os == 'Windows'
+        if: needs.plan.outputs.channel == 'nightly' && (runner.os == 'macOS' || runner.os == 'Windows')
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
@@ -122,4 +158,29 @@ jobs:
         with:
           name: browser-packages-${{ matrix.target }}
           path: browser-dist/
+          if-no-files-found: error
+
+
+  validate-indexes:
+    needs: [plan, package]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: browser-packages-*
+          path: package-artifacts
+      - name: Verify all target identities and assemble installer indexes
+        shell: bash
+        env:
+          CHANNEL: ${{ needs.plan.outputs.channel }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          BUILD: ${{ needs.plan.outputs.build }}
+        run: |
+          mkdir unpublished-indexes
+          bash scripts/prepare-release-indexes.sh "$CHANNEL" "$VERSION" "$BUILD" package-artifacts unpublished-indexes browser-index
+      - uses: actions/upload-artifact@v4
+        with:
+          name: browser-installer-indexes
+          path: browser-index/
           if-no-files-found: error
