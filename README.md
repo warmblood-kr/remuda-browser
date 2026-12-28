@@ -38,3 +38,9 @@ bash scripts/check-browser-update-migration.sh NODE_BIN OLD_ASSETS CANDIDATE_ASS
 The migration fixture uses a test-only HTTPS command adapter and a private
 Node runtime directory. It verifies the old and Browser-owned asset routes,
 the active executable bytes, and rollback across one live session.
+
+The native Tray package can be used on its own. A compatible Remuda CLI
+installs it with `remuda app tray install` and launches it with
+`remuda tray`. The portable archive also contains a directly runnable Tray.
+It discovers the Browser and Node independently. After selecting a Tray
+update or rollback, quit and reopen only the Tray.
