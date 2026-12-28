@@ -11761,22 +11761,35 @@ mod tests {
 
     #[test]
     fn remote_target_waits_for_first_session_list() {
-        let source = std::sync::Arc::new(FakeRemoteSource(Mutex::new(RemoteSnapshot::default())));
-        let producer = std::sync::Arc::clone(&source);
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(20));
-            producer.replace(remote_snapshot(
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct FirstList(AtomicBool, FakeRemoteSource);
+
+        impl RemoteSource for FirstList {
+            fn snapshot(&self) -> RemoteSnapshot {
+                if self.0.swap(true, Ordering::Relaxed) {
+                    self.1.snapshot()
+                } else {
+                    RemoteSnapshot::default()
+                }
+            }
+        }
+
+        let source = FirstList(
+            AtomicBool::new(false),
+            FakeRemoteSource(Mutex::new(remote_snapshot(
                 RemoteState::Reachable,
                 Duration::ZERO,
                 Some(remote_screen("ready")),
-            ));
-        });
+            ))),
+        );
         let mut ui = make_ui("studio", Vec::new(), Duration::ZERO);
-        ui.remote_synced(source.as_ref());
+        ui.remote_synced(&source);
+        assert!(ui.remote_snapshot.nodes.is_empty());
         select_target_with_remote_wait(
             &mut ui,
             Some("fp-laptop/build"),
-            source.as_ref(),
+            &source,
             Duration::from_millis(250),
         )
         .unwrap();
