@@ -1,0 +1,23 @@
+[package]
+name = "remuda-workspace-policy"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+license = "MIT"
+publish = false
+
+[features]
+workspace-dist = []
+
+[dependencies]
+mlua = { version = "0.12.1", features = ["lua54", "vendored"] }
+remuda-client-core = { git = "https://github.com/warmblood-kr/remuda.git", rev = "6d6a1a377ceec72e9dca0ab937b34926cb96f962" }
+remuda-core = { git = "https://github.com/warmblood-kr/remuda.git", rev = "6d6a1a377ceec72e9dca0ab937b34926cb96f962" }
+
+[dev-dependencies]
+getrandom = "=0.3.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[workspace]

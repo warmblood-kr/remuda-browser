@@ -9,7 +9,11 @@ name = "remuda-gui"
 path = "src/main.rs"
 
 [workspace]
+[features]
+workspace-dist = ["remuda-workspace-policy/workspace-dist"]
+
 [dependencies]
+remuda-workspace-policy = { path = "../workspace-policy" }
 gpui = { package = "gpui-pre", version = "=0.3.16", default-features = false }
 gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-pre", "assets"] }
 libc = "0.2"

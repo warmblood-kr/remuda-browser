@@ -7111,6 +7111,7 @@ dependencies = [
  "remuda-core",
  "remuda-node",
  "remuda-tray",
+ "remuda-workspace-policy",
  "scraper",
  "security-framework",
  "serde",
@@ -7217,6 +7218,15 @@ dependencies = [
  "remuda-node",
  "serde_json",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "remuda-workspace-policy"
+version = "0.1.0"
+dependencies = [
+ "mlua",
+ "remuda-client-core",
+ "remuda-core",
 ]
 
 [[package]]

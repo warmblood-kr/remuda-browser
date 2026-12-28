@@ -1,0 +1,3 @@
+-- Reveal the upload in the tree. Tab selection belongs to the document browser.
+local actions = ...
+actions["drive.uploaded"] = "drive.expand"

@@ -14,7 +14,9 @@ use std::{ffi::OsString, io::IsTerminal, path::Path, process::ExitCode};
 use workspace::tui::entry;
 
 fn main() -> ExitCode {
-    if let Err(error) = remuda::workspace::presentation_policy::check_workspace_installation() {
+    if let Err(error) =
+        remuda_workspace_policy::check_workspace_installation(remuda::distribution::BUILD_VERSION)
+    {
         eprintln!("remuda: invalid workspace installation: {error}");
         std::process::exit(1);
     }

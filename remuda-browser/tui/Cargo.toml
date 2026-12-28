@@ -8,8 +8,10 @@ rust-version = "1.95"
 
 [features]
 client-pty-tests = []
+workspace-dist = ["remuda-workspace-policy/workspace-dist"]
 
 [dependencies]
+remuda-workspace-policy = { path = "../workspace-policy" }
 remuda = { package = "remuda-node", git = "https://github.com/warmblood-kr/remuda.git", rev = "6d6a1a377ceec72e9dca0ab937b34926cb96f962" }
 remuda-client-core = { git = "https://github.com/warmblood-kr/remuda.git", rev = "6d6a1a377ceec72e9dca0ab937b34926cb96f962" }
 

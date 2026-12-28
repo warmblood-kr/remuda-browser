@@ -324,7 +324,7 @@ impl LocalGui {
                             view.draft = None;
                             view.saved = true;
                             if view.recipient.is_some() {
-                                view.all_recipients = remuda::workspace::presentation_policy::Navigation::ScheduleSaved {
+                                view.all_recipients = remuda_workspace_policy::Navigation::ScheduleSaved {
                                     all: view.all_recipients,
                                 }.choose();
                             }

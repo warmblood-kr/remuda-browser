@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "id": "notification-back",
+  "steps": [
+    {"event":"notification.open","compact":false,"expect":{"command":"open_thread","state":"opening"}},
+    {"event":"thread.ready","expect":{"command":"load_message","state":"loading"}},
+    {"event":"message.loaded","can_reply":true,"expect":{"command":"wait","state":"reading"}},
+    {"event":"message.back","expect":{"command":"restore_origin","state":"done"}}
+  ]
+}

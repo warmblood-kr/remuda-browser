@@ -12,7 +12,7 @@ use gpui_kit::base::{Button, Scrollbar, ScrollbarMode, Tab, Tabs};
 #[cfg(any(test, not(target_os = "android")))]
 use remuda::cluster::operator::browser::ssh_arguments;
 use remuda::cluster::operator::browser::{Client, Operation};
-use remuda::workspace::presentation_policy::{DriveIntent, ReviewLayout, ReviewPresentation};
+use remuda_workspace_policy::{DriveIntent, ReviewLayout, ReviewPresentation};
 #[cfg(any(test, not(target_os = "android")))]
 use remuda::CommandBuilder;
 use remuda::PtyAgent;
@@ -543,7 +543,7 @@ impl Drive {
                 }
                 (DriveAction::Upload { directory, .. }, Ok(DriveResult::Uploaded)) => {
                     if let Some(folder) = directory {
-                        if (remuda::workspace::presentation_policy::Navigation::Uploaded {
+                        if (remuda_workspace_policy::Navigation::Uploaded {
                             expanded: self.expanded.contains(&folder),
                         })
                         .choose()
@@ -840,7 +840,7 @@ impl DriveOpen {
 
 pub(crate) struct Browser {
     confirm_web: bool,
-    drive_open_policy: remuda::workspace::presentation_policy::Policy,
+    drive_open_policy: remuda_workspace_policy::Policy,
     _refresh_task: Option<gpui::Task<()>>,
     access: DocumentAccess,
     platform: crate::platform::WorkspacePlatform,
@@ -1008,10 +1008,10 @@ impl Browser {
             panel_bounds: Default::default(),
             viewport: Default::default(),
             focus,
-            confirm_web: remuda::workspace::presentation_policy::Policy::layout()
+            confirm_web: remuda_workspace_policy::Policy::layout()
                 .view_preferences(platform.touch_dividers)
                 .confirm_web,
-            drive_open_policy: remuda::workspace::presentation_policy::Policy::from_variable(
+            drive_open_policy: remuda_workspace_policy::Policy::from_variable(
                 "REMUDA_BROWSER_DRIVE_OPEN_LUA",
             ),
             document_focus: cx.focus_handle(),
@@ -1556,7 +1556,7 @@ impl Browser {
             self.active = Content::Terminal;
             self.focus.focus(window, cx);
         } else {
-            let previous = remuda::workspace::presentation_policy::Navigation::CloseTab {
+            let previous = remuda_workspace_policy::Navigation::CloseTab {
                 has_next: index < self.document_tabs.len(),
             }
             .choose();
@@ -4309,7 +4309,7 @@ mod tests {
             let focus = cx.focus_handle();
             let mut browser = Browser::local(None, focus, cx);
             browser.drive_open_policy =
-                remuda::workspace::presentation_policy::Policy::new(Some(policy.clone()));
+                remuda_workspace_policy::Policy::new(Some(policy.clone()));
             browser.drive = Some(Drive::with_workers(
                 actions.clone(),
                 std::array::from_fn(|_| actions.clone()),
@@ -4667,7 +4667,7 @@ mod tests {
                 viewport: Default::default(),
                 focus,
                 confirm_web: false,
-                drive_open_policy: remuda::workspace::presentation_policy::Policy::new(None),
+                drive_open_policy: remuda_workspace_policy::Policy::new(None),
                 document_focus: cx.focus_handle(),
                 workspace_document_origin: None,
                 review_split: None,
