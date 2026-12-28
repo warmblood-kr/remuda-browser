@@ -35,7 +35,7 @@ for app in browser tui tray; do
       sha=$(cd "$artifact" && sha256sum -- "$asset")
       grep -Fx -- "$sha" "$artifact/SHA256SUMS" >/dev/null
     done
-    jq --arg target "$target" --arg version "$version" --arg build "$build" \
+    jq --arg target "$target" --arg version "$version" --arg build "$version+$build" \
       --arg digest "$(sha256sum "$artifact/$executable" | cut -d ' ' -f 1)" \
       '.[$target] = {version:$version, build:$build, sha256:$digest}' "$rows" > "$rows.next"
     mv "$rows.next" "$rows"
