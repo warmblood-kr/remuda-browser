@@ -10,8 +10,10 @@ export REMUDA_BUILD=local.browser-tui-view-fixture
 if [[ "$(uname -s)" == Darwin || "$(uname -s)" == Linux ]]; then
   cargo build --locked --manifest-path "$node/Cargo.toml" --target-dir "$target" \
     --bin remuda --bin remuda-session-host
-  cargo test --locked --manifest-path "$tui" --target-dir "$target"
+  cargo build --locked --manifest-path "$tui" --target-dir "$target"
+  export REMUDA_TEST_NODE_CLI="$target/debug/remuda"
+  cargo test --locked --manifest-path "$tui" --target-dir "$target" --features client-pty-tests
 else
   cargo test --locked --manifest-path "$tui" --target-dir "$target" -- \
-    workspace::tui::cluster::tests workspace::tui::local::port_tests workspace::tui::overview::tests
+    workspace::tui::cluster::tests workspace::tui::local::port_tests workspace::tui::overview::tests tui_contract_tests::interaction
 fi
