@@ -57,6 +57,7 @@ impl PrivateDaemon {
         }
         let child = Command::new(fixture_cli())
             .args(["-s", "cluster-tree", "daemon"])
+            .current_dir(&runtime)
             .env("REMUDA_RUNTIME_DIR", &runtime)
             .env("XDG_CONFIG_HOME", runtime.join("config"))
             .env("XDG_DATA_HOME", runtime.join("data"))
@@ -129,6 +130,10 @@ impl Drop for PrivateDaemon {
     }
 }
 
+// Hosted CI can use a 60-character hostname in the real terminal header.
+#[cfg(unix)]
+const PTY_COLS: u16 = 180;
+
 #[cfg(unix)]
 struct TuiPty {
     child: Box<dyn portable_pty::Child + Send + Sync>,
@@ -149,12 +154,14 @@ impl TuiPty {
         let pty = portable_pty::native_pty_system()
             .openpty(portable_pty::PtySize {
                 rows: 24,
-                cols: 100,
+                cols: PTY_COLS,
                 pixel_width: 0,
                 pixel_height: 0,
             })
             .unwrap();
         let mut command = portable_pty::CommandBuilder::new(fixture_cli());
+        // A real PTY must not inherit the scratch home of a concurrent fixture.
+        command.cwd(runtime);
         command.args(["-s", "cluster-tree"]);
         command.args(route);
         command.env_remove("REMUDA_TUI_SESSION_OPEN_LUA");
@@ -199,7 +206,7 @@ impl TuiPty {
 
     fn screen_text(&self) -> String {
         let output = self.output.lock().unwrap();
-        let mut parser = vt100::Parser::new(24, 100, 0);
+        let mut parser = vt100::Parser::new(24, PTY_COLS, 0);
         parser.process(&output);
         parser.screen().contents()
     }
