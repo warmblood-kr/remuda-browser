@@ -1,0 +1,55 @@
+name: Publish Browser
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_run:
+        description: Successful Browser candidate run from devel
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: browser-public-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/devel' && github.repository == 'warmblood-kr/remuda-browser'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify and publish the exact candidate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.candidate_run }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" > candidate.json
+          jq -e '
+            .path == ".github/workflows/package-candidate.yml"
+            and .event == "workflow_dispatch"
+            and .head_branch == "devel"
+            and .conclusion == "success"
+          ' candidate.json >/dev/null
+          revision=$(jq -er '.head_sha' candidate.json)
+          git merge-base --is-ancestor "$revision" "$GITHUB_SHA"
+          gh run download "$RUN" --repo "$GITHUB_REPOSITORY" --pattern 'browser-packages-*' --dir packages
+          gh run download "$RUN" --repo "$GITHUB_REPOSITORY" --name browser-installer-indexes --dir indexes
+          channel=$(jq -er 'if (.stable | length) > 0 then "stable" elif (.nightly | length) > 0 then "nightly" else error("candidate has no index") end' indexes/browser-latest.json)
+          version=$(jq -er --arg channel "$channel" '.[$channel]["aarch64-apple-darwin"].version' indexes/browser-latest.json)
+          full_build=$(jq -er --arg channel "$channel" '.[$channel]["aarch64-apple-darwin"].build' indexes/browser-latest.json)
+          [[ "$full_build" == "$version"+gha.*.*."$revision" ]]
+          build=${full_build#*+}
+          if [[ "$channel" == stable ]]; then
+            test "$(git rev-parse "refs/tags/browser-v$version^{commit}")" = "$revision"
+          fi
+          bash scripts/publish-browser-packages.sh "$channel" "$version" "$build" packages "$revision"

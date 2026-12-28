@@ -21,6 +21,8 @@ script_dir=$(cd "$(dirname "$0")" && pwd -P)
 node_bin=$(cd "${1:?Pass the exact Node binary directory}" && pwd -P)
 previous=$(cd "${2:?Pass the verified previous asset directory}" && pwd -P)
 candidate=$(cd "${3:?Pass the candidate asset directory}" && pwd -P)
+channel=${4:-nightly}
+case "$channel" in stable|nightly) ;; *) exit 2 ;; esac
 scope=$(mktemp -d "$temp/rmb.XXXXXX")
 cli="$scope/bin/remuda$suffix"
 # The installed GUI worker uses the default server inside this private runtime.
@@ -105,7 +107,7 @@ checkout() {
 }
 
 for app in browser tui; do
-  run app "$app" install --channel nightly
+  run app "$app" install --channel "$channel"
   checkout "$app" "$previous"
 done
 mkdir "$scope/fixture/browser"
@@ -114,8 +116,8 @@ for app in browser tui; do
   build=$(cat "$candidate/BUILD")
   asset="remuda-$app-$target$suffix"
   hash=$(digest "$candidate/$asset")
-  jq -n --arg version "$version" --arg build "$build" --arg sha "${hash%% *}" --arg target "$target" \
-    '{schema:1,nightly:{($target):{version:$version,build:$build,sha256:$sha}}}' \
+  jq -n --arg channel "$channel" --arg version "$version" --arg build "$build" --arg sha "${hash%% *}" --arg target "$target" \
+    '{schema:1,($channel):{($target):{version:$version,build:$build,sha256:$sha}}}' \
     > "$scope/fixture/browser/$app-latest.json"
   cp "$candidate/$asset" "$scope/fixture/browser/$asset"
   run app "$app" upgrade
