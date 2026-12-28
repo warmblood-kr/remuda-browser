@@ -9,7 +9,27 @@ publish = false
 [workspace]
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
-remuda = { package = "remuda-node", git = "https://github.com/warmblood-kr/remuda.git", rev = "2f39de41259a419652281ce1c616329d208d75bf" }
+remuda = { package = "remuda-node", git = "https://github.com/warmblood-kr/remuda.git", rev = "6d6a1a377ceec72e9dca0ab937b34926cb96f962" }
+
+serde_json = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "NSAlert", "NSApplication", "NSButton", "NSCell", "NSControl", "NSImage", "NSMenu",
+    "NSMenuItem", "NSPasteboard", "NSResponder", "NSStatusBar", "NSStatusBarButton",
+    "NSStatusItem", "NSView", "objc2-core-foundation",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSData", "NSString", "NSTimer"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tempfile = "3"
 
 [patch.crates-io]
-portable-pty = { git = "https://github.com/warmblood-kr/remuda.git", rev = "2f39de41259a419652281ce1c616329d208d75bf" }
+portable-pty = { git = "https://github.com/warmblood-kr/remuda.git", rev = "6d6a1a377ceec72e9dca0ab937b34926cb96f962" }

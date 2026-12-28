@@ -6,7 +6,7 @@ use std::{
 
 mod about;
 mod invitation;
-use remuda::workspace::desktop_tray::login;
+use remuda::distribution::tray_login as login;
 mod picker;
 mod updates;
 
@@ -24,12 +24,12 @@ pub fn updates_window() {
 
 pub(crate) fn watch_updates() {
     if let Some(cli) = remuda::workspace::onboarding::desktop_cli() {
-        remuda::workspace::desktop_tray::watch_updates(&cli);
+        remuda_tray::watch_updates(&cli);
     }
 }
 
 pub(crate) fn updates_available() -> bool {
-    remuda::workspace::desktop_tray::updates_available()
+    remuda_tray::updates_available()
 }
 
 pub(crate) fn open_updates() {
@@ -55,7 +55,8 @@ pub fn about_window(details: String) {
 /// Compatibility entry for CLIs that launch remuda-gui --tray.
 pub fn main() -> i32 {
     let cli = remuda::workspace::onboarding::desktop_cli();
-    let result = remuda::workspace::desktop_tray::run(cli.as_deref(), std::env::current_exe().ok());
+    let result =
+        std::env::current_exe().and_then(|anchor| remuda_tray::run(cli.as_deref(), anchor));
     match result {
         Ok(()) => 0,
         Err(error) => {
