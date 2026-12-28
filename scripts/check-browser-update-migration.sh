@@ -23,11 +23,12 @@ previous=$(cd "${2:?Pass the verified previous asset directory}" && pwd -P)
 candidate=$(cd "${3:?Pass the candidate asset directory}" && pwd -P)
 scope=$(mktemp -d "$temp/rmb.XXXXXX")
 cli="$scope/bin/remuda$suffix"
-server="browser-migration-${scope##*.}"
+# The installed GUI worker uses the default server inside this private runtime.
+server=default
 daemon_pid=
 cleanup() {
   if [[ -n $daemon_pid ]]; then
-    "$cli" -s "$server" stop --force --yes >/dev/null 2>&1 || kill "$daemon_pid" 2>/dev/null || true
+    "$cli" -s "$server" stop --force >/dev/null 2>&1 || kill "$daemon_pid" 2>/dev/null || true
     wait "$daemon_pid" 2>/dev/null || true
   fi
   rm -rf "$scope"
@@ -54,7 +55,7 @@ export PATH="$scope/bin:$PATH"
 mkdir "$scope/fixture/legacy"
 cp "$previous/"* "$scope/fixture/legacy/"
 run() { "$cli" -s "$server" "$@"; }
-run daemon > "$scope/daemon.log" 2>&1 &
+"$cli" -s "$server" daemon > "$scope/daemon.log" 2>&1 &
 daemon_pid=$!
 ready() {
   local status
@@ -93,8 +94,14 @@ checkout() {
   build=$(jq -er '.active.build' "$selection")
   asset="$store/builds/build-$build/$active$suffix"
   cmp "$directory/remuda-$app-$target$suffix" "$asset"
-  if [[ $app == browser ]]; then test "$("$asset" --internal-build-id)" = "$build";
-  else test "$("$asset" --version)" = "remuda-tui $build"; fi
+  if [[ $app == browser ]]; then
+    test "$("$asset" --internal-build-id)" = "$build"
+    "$asset" --internal-list-worker | jq -e --arg id "$identity" \
+      'any(.[]; .name == "migration-proof" and .instance_id == $id and .alive)' >/dev/null
+    "$asset" --internal-nodes-worker | jq -e '. == []' >/dev/null
+  else
+    test "$("$asset" --version)" = "remuda-tui $build"
+  fi
 }
 
 for app in browser tui; do
