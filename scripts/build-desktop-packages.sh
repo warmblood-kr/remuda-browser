@@ -38,6 +38,7 @@ for app in "${apps[@]}"; do
   esac
   cp "$binary" "$single"
   if [[ $app == tray ]]; then
+    cargo test --locked --release --lib --manifest-path "$manifest" --target "$target" --target-dir "$build_root"
     stage=$(mktemp -d)
     trap 'rm -rf "$stage"' EXIT
     mkdir -p "$stage/remuda-tray/bin"
