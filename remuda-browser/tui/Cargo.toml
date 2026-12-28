@@ -6,6 +6,9 @@ license = "MIT"
 publish = false
 rust-version = "1.95"
 
+[features]
+client-pty-tests = []
+
 [dependencies]
 remuda = { package = "remuda-node", git = "https://github.com/warmblood-kr/remuda.git", rev = "6d6a1a377ceec72e9dca0ab937b34926cb96f962" }
 remuda-client-core = { git = "https://github.com/warmblood-kr/remuda.git", rev = "6d6a1a377ceec72e9dca0ab937b34926cb96f962" }
@@ -22,6 +25,7 @@ vt100 = { git = "https://github.com/warmblood-kr/remuda.git", rev = "6d6a1a377ce
 [dev-dependencies]
 remuda = { package = "remuda-node", git = "https://github.com/warmblood-kr/remuda.git", rev = "6d6a1a377ceec72e9dca0ab937b34926cb96f962", features = ["workspace-client-test-support"] }
 interprocess = "2.4.4"
+portable-pty = "0.9.0"
 mlua = { version = "0.12.1", features = ["lua54", "vendored"] }
 
 [workspace]

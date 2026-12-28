@@ -3,6 +3,8 @@
 mod terminal;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod tui_contract_tests;
 mod workspace;
 
 pub use remuda::{
