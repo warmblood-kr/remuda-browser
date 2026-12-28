@@ -196,3 +196,19 @@ fn fail(message: impl std::fmt::Display) -> ExitCode {
     eprintln!("remuda: {message}");
     ExitCode::FAILURE
 }
+
+#[cfg(test)]
+mod tests {
+    use super::remote_node_label;
+
+    #[test]
+    fn remote_node_label_uses_injected_os_hostname() {
+        assert_eq!(remote_node_label(|| Ok("from-os".into())), "from-os");
+    }
+
+    #[test]
+    fn remote_node_label_falls_back_to_local_when_os_lookup_fails() {
+        let label = remote_node_label(|| Err(std::io::Error::other("hostname lookup failed")));
+        assert_eq!(label, "local");
+    }
+}
