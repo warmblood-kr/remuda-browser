@@ -1,36 +1,30 @@
 use crate::theme::theme;
 use gpui::{
-    div, prelude::*, px, rgb, size, App, Bounds, Context, SharedString, Window, WindowBounds,
-    WindowOptions,
+    div, prelude::*, px, relative, rgb, size, Animation, AnimationExt, App, Bounds, Context,
+    FontWeight, ScrollHandle, SharedString, Window, WindowBounds, WindowOptions,
 };
 use gpui_kit::base::Button;
 use remuda::workspace::onboarding::{self, UpdateRow, UpdateStatus};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+mod details;
+mod job;
+use job::{Action, Operation, Phase};
 
 pub(super) fn open() {
     gpui_kit::application().run(|app: &mut App| {
         crate::widgets::init_kit(app);
-        let bounds = Bounds::centered(None, size(px(650.), px(490.)), app);
+        let bounds = Bounds::centered(None, size(px(650.), px(590.)), app);
         let opened = app.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
-            |window, cx| {
-                window.set_window_title("Remuda Updates");
-                crate::workspace::apply_theme(window, cx);
-                cx.new(|cx| {
-                    let mut view = Updates {
-                        cli: onboarding::desktop_cli(),
-                        status: None,
-                        busy: false,
-                        message: None,
-                        login: None,
-                    };
-                    view.load(None, cx);
-                    view
-                })
-            },
+            |window, cx| updates_view(window, cx, onboarding::desktop_cli()),
         );
         app.on_window_closed(|app, _| app.quit()).detach();
         crate::workspace::activate_when_opened(app, opened, |app, error| {
@@ -38,6 +32,16 @@ pub(super) fn open() {
             app.quit();
         });
     });
+}
+
+fn updates_view(window: &mut Window, cx: &mut App, cli: Option<PathBuf>) -> gpui::Entity<Updates> {
+    window.set_window_title("Remuda Updates");
+    crate::workspace::apply_theme(window, cx);
+    cx.new(|cx| {
+        let mut view = Updates::new(cli);
+        view.refresh(cx);
+        view
+    })
 }
 
 pub(super) fn read_status(cli: &Path) -> Result<UpdateStatus, String> {
@@ -65,168 +69,323 @@ fn command_output(cli: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
         ))
 }
 
+#[derive(Clone, Debug)]
+enum Outcome {
+    Running(Phase),
+    Completed,
+    Failed(Phase, String),
+}
+
 struct Updates {
     cli: Option<PathBuf>,
     status: Option<UpdateStatus>,
-    busy: bool,
-    message: Option<String>,
+    checking: bool,
+    status_error: Option<String>,
     login: Option<Result<bool, String>>,
+    settings_open: bool,
+    list_scroll: ScrollHandle,
+    active: Option<String>,
+    outcomes: BTreeMap<String, Outcome>,
 }
 
+const SETTINGS: &str = "settings";
+
 impl Updates {
-    fn load(&mut self, args: Option<Vec<String>>, cx: &mut Context<Self>) {
-        let Some(cli) = self.cli.clone() else {
-            self.message = Some(
-                "Cannot locate the Remuda CLI. Open this window from remuda or the installed tray."
-                    .into(),
-            );
+    fn new(cli: Option<PathBuf>) -> Self {
+        let status_error = cli
+            .is_none()
+            .then(|| "Cannot locate the Remuda CLI. Open Updates from the installed tray.".into());
+        Self {
+            cli,
+            status: None,
+            checking: false,
+            status_error,
+            login: None,
+            settings_open: false,
+            list_scroll: ScrollHandle::new(),
+            active: None,
+            outcomes: BTreeMap::new(),
+        }
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let Some(cli) = self.cli.clone().filter(|_| !self.checking) else {
             return;
         };
-        if self.busy {
-            return;
-        }
-        self.busy = true;
-        self.message = None;
+        self.checking = true;
+        self.status_error = None;
         cx.notify();
         let task = cx.background_executor().spawn(async move {
-            let applied = args.as_ref().map(|args| {
-                let args: Vec<_> = args.iter().map(String::as_str).collect();
-                command_output(&cli, &args)
-            });
             (
-                applied,
                 read_status(&cli),
                 super::login::status(&cli).map_err(|error| error.to_string()),
             )
         });
         cx.spawn(async move |view, cx| {
-            let (applied, status, login) = task.await;
+            let (status, login) = task.await;
             let _ = view.update(cx, |view, cx| {
-                view.busy = false;
-                view.login = Some(login);
-                view.message = applied.map(|result| match result {
-                    Ok(_) => {
-                        "Update command completed. See the installed and running versions below."
-                            .into()
-                    }
-                    Err(error) => error,
-                });
+                view.checking = false;
                 match status {
                     Ok(status) => view.status = Some(status),
-                    Err(error) => {
-                        view.status = None;
-                        view.message = Some(view.message.take().map_or_else(
-                            || error.clone(),
-                            |previous| format!("{previous}\n{error}"),
-                        ));
-                    }
+                    Err(error) => view.status_error = Some(error),
                 }
+                view.login = Some(login);
                 cx.notify();
             });
         })
         .detach();
     }
 
-    fn toggle_login(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        let Some(cli) = self.cli.as_deref() else {
+    fn start(&mut self, key: String, action: Action, cx: &mut Context<Self>) {
+        let Some(cli) = self.cli.clone().filter(|_| self.can_update()) else {
             return;
         };
-        self.login = Some(
-            super::login::set(cli, enabled)
-                .and_then(|()| super::login::status(cli))
-                .map_err(|error| error.to_string()),
-        );
+        let phase = action.initial_phase();
+        let events = match Operation::start(cli, action) {
+            Ok(events) => events,
+            Err(error) => {
+                self.outcomes
+                    .insert(key, Outcome::Failed(phase, error.to_string()));
+                cx.notify();
+                return;
+            }
+        };
+        self.active = Some(key.clone());
+        self.outcomes.insert(key.clone(), Outcome::Running(phase));
         cx.notify();
+        cx.spawn(async move |view, cx| {
+            while let Ok(progress) = events.progress.recv().await {
+                let _ = view.update(cx, |view, cx| {
+                    view.outcomes
+                        .insert(key.clone(), Outcome::Running(progress));
+                    cx.notify();
+                });
+            }
+            let result = events
+                .result
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("The update worker stopped.".into()));
+            let _ = view.update(cx, |view, cx| {
+                let phase = match view.outcomes.get(&key) {
+                    Some(Outcome::Running(phase)) => *phase,
+                    _ => phase,
+                };
+                view.outcomes.insert(
+                    key,
+                    match result {
+                        Ok(()) => Outcome::Completed,
+                        Err(error) => Outcome::Failed(phase, error),
+                    },
+                );
+                view.active = None;
+                view.refresh(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
-    fn rollout(
-        &self,
-        progress: &remuda::distribution::RolloutOverview,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let paused = progress.paused;
-        div()
-            .py_2()
-            .child(format!(
-                "Cluster rollout · {} of {} verified",
-                progress.verified,
-                progress.targets.len()
-            ))
-            .children(progress.targets.iter().enumerate().map(|(index, target)| {
-                let state = if index < progress.verified {
-                    "Verified"
-                } else if index == progress.verified && !paused {
-                    "Current target"
-                } else {
-                    "Waiting"
-                };
-                let butler = target
-                    .butler_release
-                    .as_deref()
-                    .map(|version| format!(" · Butler {version}"))
-                    .unwrap_or_default();
-                div().text_sm().child(format!(
-                    "{} · {} · target Node {}{butler}",
-                    target.node, state, target.daemon_build
-                ))
-            }))
-            .when_some(progress.message.as_ref(), |root, message| {
-                root.child(div().text_sm().child(message.clone()))
-            })
-            .when(
-                (progress.follow_releases || progress.verified < progress.targets.len())
-                    && !self.busy,
-                |root| {
-                    root.child(
-                        Button::new("pause-resume-cluster-rollout")
-                            .child(if paused {
-                                "Resume rollout"
-                            } else {
-                                "Pause rollout"
-                            })
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                let action = if paused { "resume" } else { "pause" };
-                                view.load(
-                                    Some(["daemon", "rollout", action].map(str::to_owned).to_vec()),
-                                    cx,
-                                );
-                            })),
-                    )
-                },
-            )
+    fn can_update(&self) -> bool {
+        self.active.is_none() && !self.checking && self.status_error.is_none()
     }
 
     fn row(&self, row: &UpdateRow, cx: &mut Context<Self>) -> impl IntoElement {
         let args: Option<Vec<String>> = row
             .upgrade_args()
             .map(|args| args.into_iter().map(str::to_owned).collect());
+        let colors = theme();
+        let outcome = self.outcomes.get(&row.component);
+        let title = match row.component.as_str() {
+            "cli" => "Remuda CLI",
+            "daemon" => "Remuda Node",
+            "app browser" => "Remuda Browser",
+            "app tui" => "Remuda TUI",
+            "app tray" => "Remuda Tray",
+            "mod butler" => "Butler",
+            name => name.strip_prefix("mod ").unwrap_or(name),
+        };
+        let label = match row.status.as_str() {
+            "upgrade available" => "Update available",
+            "up to date" => "Up to date",
+            "not installed" => "Not installed",
+            other => other,
+        };
         div()
+            .id(SharedString::from(format!("update-row-{}", row.component)))
             .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .py_2()
-            .border_b_1()
-            .border_color(rgb(theme().selected))
+            .flex_col()
+            .flex_none()
+            .gap_2()
+            .p_3()
+            .bg(rgb(colors.bg))
+            .border_1()
+            .border_color(rgb(colors.divider))
+            .rounded_md()
             .child(
                 div()
-                    .min_w_0()
-                    .child(format!("{} · {}", row.component, row.status))
-                    .child(div().text_sm().child(format!(
-                        "Installed {}   Available {}   {}",
-                        row.installed, row.available, row.source
-                    ))),
+                    .flex()
+                    .flex_wrap()
+                    .gap_x_3()
+                    .gap_y_1()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title.to_owned()),
+                    )
+                    .when_some(args, |line, args| {
+                        let control_id = format!("update-{}", row.component);
+                        let label = match outcome {
+                            Some(Outcome::Running(_)) => "Updating",
+                            Some(Outcome::Failed(..)) => "Retry",
+                            _ => "Update",
+                        };
+                        line.child(
+                            update_button(SharedString::from(control_id), label)
+                                .disabled(!self.can_update())
+                                .on_click(cx.listener({
+                                    let key = row.component.clone();
+                                    move |view, _, _, cx| {
+                                        view.start(
+                                            key.clone(),
+                                            Action::Command(args.clone(), Phase::Starting),
+                                            cx,
+                                        )
+                                    }
+                                })),
+                        )
+                    }),
             )
-            .when_some(args.filter(|_| !self.busy), |line, args| {
-                line.child(
-                    Button::new(SharedString::from(format!("update-{}", row.component)))
-                        .child("Update")
-                        .on_click(
-                            cx.listener(move |view, _, _, cx| view.load(Some(args.clone()), cx)),
-                        ),
-                )
+            .child(match outcome {
+                Some(outcome) => outcome_view(outcome).into_any_element(),
+                None => div()
+                    .debug_selector(|| format!("update-status-{}", row.component))
+                    .id(SharedString::from(format!(
+                        "update-status-{}",
+                        row.component
+                    )))
+                    .text_sm()
+                    .text_color(rgb(if row.upgrade_args().is_some() {
+                        colors.info
+                    } else {
+                        colors.muted
+                    }))
+                    .child(label.to_owned())
+                    .into_any_element(),
             })
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_x_4()
+                    .gap_y_1()
+                    .text_xs()
+                    .text_color(rgb(colors.muted))
+                    .child(detail("Installed", &row.installed))
+                    .when(row.available != row.installed, |info| {
+                        info.child(detail("Available", &row.available))
+                    })
+                    .when(!matches!(row.source.as_str(), "" | "-"), |info| {
+                        info.child(detail("Source", &row.source))
+                    }),
+            )
     }
+}
+
+fn update_button(id: impl Into<SharedString>, label: &'static str) -> Button {
+    let id = id.into();
+    let colors = theme();
+    Button::new(id.clone())
+        .debug_selector(move || id.to_string())
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .text_sm()
+        .line_height(gpui::TextStyle::default().line_height)
+        .border_1()
+        .border_color(rgb(colors.border))
+        .bg(rgb(colors.surface))
+        .text_color(rgb(colors.fg))
+        .cursor_pointer()
+        .hover(move |button| button.bg(rgb(colors.control_hover)))
+        .focus_visible(move |button| button.border_color(rgb(colors.accent)))
+        .styles(move |styles| {
+            styles.disabled(|button| button.bg(rgb(colors.bg)).text_color(rgb(colors.muted)))
+        })
+        .child(label)
+}
+
+fn detail(name: &'static str, value: &str) -> gpui::Div {
+    // Keep the full build ID readable at narrow widths, even without spaces.
+    let value = value.replace(['\r', '\n'], " ");
+    let mut wrapped = String::with_capacity(value.len());
+    for (index, ch) in value.chars().enumerate() {
+        if index > 0 && index % 24 == 0 {
+            wrapped.push('\u{200b}');
+        }
+        wrapped.push(ch);
+    }
+    div()
+        .min_w_0()
+        .max_w_full()
+        .child(format!("{name}  {wrapped}"))
+}
+
+fn outcome_view(outcome: &Outcome) -> impl IntoElement {
+    let colors = theme();
+    let text = |color, label: String| div().text_sm().text_color(rgb(color)).child(label);
+    div().flex().flex_col().gap_1().children(match outcome {
+        Outcome::Running(phase) => vec![
+            text(colors.info, phase.description())
+                .id("update-phase")
+                .into_any_element(),
+            progress_bar(phase.fraction()).into_any_element(),
+        ],
+        Outcome::Completed => vec![text(colors.success, "Update completed".into())
+            .id("update-completed")
+            .debug_selector(|| "update-completed".into())
+            .into_any_element()],
+        Outcome::Failed(phase, error) => vec![
+            text(colors.danger, phase.failure().into())
+                .id("update-failed")
+                .debug_selector(|| "update-failed".into())
+                .into_any_element(),
+            detail("Details", error)
+                .text_xs()
+                .text_color(rgb(colors.muted))
+                .into_any_element(),
+        ],
+    })
+}
+
+fn progress_bar(fraction: Option<f32>) -> impl IntoElement {
+    let colors = theme();
+    let bar = div().h_full().rounded_full().bg(rgb(colors.info));
+    div()
+        .id("update-progress")
+        .relative()
+        .w_full()
+        .h(px(5.))
+        .rounded_full()
+        .bg(rgb(colors.track))
+        .overflow_hidden()
+        .child(match fraction {
+            Some(fraction) => bar.w(relative(fraction)).into_any_element(),
+            None => bar
+                .absolute()
+                .w(relative(0.28))
+                .with_animation(
+                    "indeterminate-update",
+                    Animation::new(Duration::from_millis(1400))
+                        .repeat()
+                        .with_max_fps(20.),
+                    |bar, phase| bar.left(relative(0.72 * (1. - (2. * phase - 1.).abs()))),
+                )
+                .into_any_element(),
+        })
 }
 
 impl Render for Updates {
@@ -235,150 +394,103 @@ impl Render for Updates {
         div()
             .id("remuda-updates")
             .size_full()
-            .overflow_y_scroll()
-            .p_4()
+            .flex()
+            .flex_col()
             .bg(rgb(colors.panel))
             .text_color(rgb(colors.fg))
             .child(
                 div()
                     .flex()
+                    .flex_none()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .child("Updates on this device")
-                    .when(!self.busy, |heading| {
-                        heading.child(
-                            Button::new("refresh-updates")
-                                .child("Check again")
-                                .on_click(cx.listener(|view, _, _, cx| view.load(None, cx))),
-                        )
-                    }),
-            )
-            .child(div().text_sm().child(format!(
-                "This window: {}",
-                remuda::distribution::BUILD_VERSION
-            )))
-            .when(self.busy, |root| root.child("Checking update status…"))
-            .when_some(self.message.as_ref(), |root, message| {
-                root.child(message.clone())
-            })
-            .when_some(self.login.as_ref(), |root, login| {
-                root.child(match login {
-                    Ok(enabled) => div().py_2().child(
-                        Button::new("tray-at-login")
-                            .child(if *enabled {
-                                "Remove tray login registration"
-                            } else {
-                                "Start tray at login"
-                            })
-                            .on_click(cx.listener({
-                                let enable = !*enabled;
-                                move |view, _, _, cx| view.toggle_login(enable, cx)
-                            })),
-                    ),
-                    Err(error) => div()
-                        .text_sm()
-                        .child(format!("Tray login setting: {error}")),
-                })
-            })
-            .when_some(self.status.as_ref(), |root, status| {
-                root.child(
-                    div()
-                        .py_2()
-                        .child(format!(
-                            "Daemon {} · {}",
-                            status.server, status.running_daemon
-                        ))
-                        .when_some(status.running_butler.as_deref(), |node, butler| {
-                            node.child(format!(
-                                "Butler running · {}",
-                                if butler.is_empty() {
-                                    "inactive"
-                                } else {
-                                    butler
-                                }
-                            ))
-                        })
-                        .when_some(status.activation.as_ref(), |node, activation| {
-                            node.child(activation.clone())
-                        }),
-                )
-                .when_some(status.auto_prepare.as_ref(), |root, prepare| {
-                    let enabled = prepare.enabled;
-                    root.child(
+                    .gap_2()
+                    .px_4()
+                    .py_3()
+                    .border_b_1()
+                    .border_color(rgb(colors.divider))
+                    .child(
                         div()
-                            .py_2()
-                            .child(
-                                Button::new("auto-prepare-updates")
-                                    .child(if enabled {
-                                        "Pause automatic preparation"
-                                    } else {
-                                        "Enable automatic preparation"
-                                    })
-                                    .on_click(cx.listener(move |view, _, _, cx| {
-                                        let setting = if enabled { "off" } else { "on" };
-                                        let args = ["daemon", "auto-prepare", setting]
-                                            .map(str::to_owned)
-                                            .to_vec();
-                                        view.load(Some(args), cx);
-                                    })),
-                            )
-                            .when_some(prepare.result.as_ref(), |node, result| {
-                                node.child(div().text_sm().child(result.clone()))
-                            })
-                            .when_some(prepare.selection.as_ref(), |node, candidate| {
-                                let id = candidate.id.clone();
-                                let result = if candidate.active == Some(true) {
-                                    "Active"
-                                } else {
-                                    "Prepared"
-                                };
-                                node.child(
-                                    div()
-                                        .text_sm()
-                                        .child(format!("{result} Node {}", candidate.node_build)),
-                                )
-                                .when_some(candidate.butler_release.as_deref(), |node, butler| {
-                                    node.child(
-                                        div().text_sm().child(format!("{result} Butler {butler}")),
-                                    )
-                                })
-                                .when(candidate.verification_pending, |node| {
-                                    node.child(
-                                        div().text_sm().child(
-                                            "The previous activation still needs verification.",
-                                        ),
-                                    )
-                                })
-                                .when(
-                                    candidate.can_apply && !self.busy,
-                                    |node| {
-                                        node.child(
-                                            Button::new("apply-prepared-update")
-                                                .child(if candidate.verification_pending {
-                                                    "Resume interrupted update"
-                                                } else {
-                                                    "Apply prepared update"
-                                                })
-                                                .on_click(cx.listener(move |view, _, _, cx| {
-                                                    view.load(
-                                                        Some(vec![
-                                                            "daemon".into(),
-                                                            "apply".into(),
-                                                            id.clone(),
-                                                        ]),
-                                                        cx,
-                                                    );
-                                                })),
-                                        )
-                                    },
-                                )
-                            }),
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Updates on this device"),
                     )
-                })
-                .when_some(status.rollout.as_ref(), |root, rollout| {
-                    root.child(self.rollout(rollout, cx))
-                })
-                .children(status.components.iter().map(|row| self.row(row, cx)))
-            })
+                    .child(
+                        update_button(
+                            "refresh-updates",
+                            if self.checking {
+                                "Checking…"
+                            } else {
+                                "Check again"
+                            },
+                        )
+                        .disabled(self.cli.is_none() || self.checking || self.active.is_some())
+                        .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
+                    ),
+            )
+            .child(crate::widgets::scroll_area(
+                &self.list_scroll,
+                gpui_kit::base::ScrollbarMode::Always,
+                colors,
+                div()
+                    .id("remuda-update-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.list_scroll)
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_4()
+                    .when_some(self.status_error.as_ref(), |root, error| {
+                        root.child(
+                            detail("Could not check updates.", error)
+                                .text_sm()
+                                .text_color(rgb(colors.danger)),
+                        )
+                    })
+                    .when(self.status.is_none() && self.checking, |root| {
+                        root.child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(colors.muted))
+                                .child("Checking installed and available versions…"),
+                        )
+                    })
+                    .when_some(self.status.as_ref(), |root, status| {
+                        root.when_some(status.activation.as_ref(), |list, message| {
+                            list.child(
+                                div()
+                                    .flex_none()
+                                    .text_sm()
+                                    .text_color(rgb(colors.warning))
+                                    .child(message.clone()),
+                            )
+                        })
+                        .children(status.components.iter().map(|row| self.row(row, cx)))
+                        .child(
+                            update_button(
+                                "update-settings",
+                                if self.settings_open {
+                                    "Hide Node and Tray details"
+                                } else {
+                                    "Node and Tray details"
+                                },
+                            )
+                            .self_start()
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.settings_open = !view.settings_open;
+                                cx.notify();
+                            })),
+                        )
+                        .when(self.settings_open, |root| {
+                            root.child(self.settings(status, cx))
+                        })
+                    }),
+            ))
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -61,7 +61,6 @@ impl Action {
         }
     }
 
-    #[cfg(windows)]
     fn from_id(id: usize) -> Option<Self> {
         ACTIONS
             .iter()
@@ -86,7 +85,70 @@ const ACTIONS: &[Action] = &[
     Action::Quit,
 ];
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
+enum MenuEntry {
+    Action(Action),
+    Separator,
+    Submenu(&'static str, &'static [Action]),
+}
+
+const NODE_CONTROLS: &[Action] = &[Action::Start, Action::Stop, Action::UpgradeNode];
+const TRAY_SETTINGS: &[Action] = &[Action::EnableLogin, Action::DisableLogin, Action::About];
+
+fn menu_entries(components: Components) -> Vec<MenuEntry> {
+    use MenuEntry::*;
+    let groups: &[&[MenuEntry]] = &[
+        &[Action(self::Action::Open), Action(self::Action::Updates)],
+        &[
+            Action(self::Action::Connect),
+            Action(self::Action::Status),
+            Action(self::Action::Invite),
+            Submenu("Manage Node", NODE_CONTROLS),
+        ],
+        &[Action(self::Action::UpgradeBrowser)],
+        &[
+            Submenu("Tray settings", TRAY_SETTINGS),
+            Action(self::Action::Quit),
+        ],
+    ];
+    let mut entries = Vec::new();
+    for group in groups {
+        let visible = group
+            .iter()
+            .copied()
+            .filter(|entry| match entry {
+                Action(action) => components.shows(*action),
+                Submenu(_, actions) => actions.iter().any(|action| components.shows(*action)),
+                Separator => false,
+            })
+            .collect::<Vec<_>>();
+        if !visible.is_empty() {
+            if !entries.is_empty() {
+                entries.push(Separator);
+            }
+            entries.extend(visible);
+        }
+    }
+    entries
+}
+
+/// Serialize desktop update commands for one installation, including separate Updates windows.
+pub fn update_lock(cli: &Path) -> Result<std::fs::File, String> {
+    let directory = cli
+        .parent()
+        .ok_or("Cannot locate the Remuda installation.")?;
+    match lock::acquire(
+        &directory.join(".remuda-desktop-update.lock"),
+        &lock::info_line("desktop-update"),
+    )
+    .map_err(|error| format!("Cannot lock this installation for updates: {error}"))?
+    {
+        Outcome::Acquired(file) => Ok(file),
+        Outcome::Held(_) => Err("An update is already running for this installation.".into()),
+    }
+}
+
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
 struct Components {
     browser: bool,
     managed: bool,
@@ -322,6 +384,9 @@ impl Tray {
 }
 
 fn perform(installation: &Installation, action: Action) -> Result<Option<Notice>, String> {
+    let _update = matches!(action, Action::UpgradeNode | Action::UpgradeBrowser)
+        .then(|| installation.cli().and_then(update_lock))
+        .transpose()?;
     let (title, text) = match action {
         Action::Open => return installation.open_browser(&[]).map(|()| None),
         Action::Connect => {
@@ -555,6 +620,63 @@ mod tests {
             );
             std::fs::remove_file(first).unwrap();
             std::fs::remove_file(other).unwrap();
+        }
+    }
+
+    #[test]
+    fn grouped_menu_keeps_each_eligible_action_and_no_empty_separators() {
+        for browser in [false, true] {
+            for (node, running, can_start) in [
+                (false, false, false),
+                (true, false, true),
+                (true, true, false),
+            ] {
+                for login in [None, Some(false), Some(true)] {
+                    let components = Components {
+                        browser,
+                        managed: node || login.is_some(),
+                        node,
+                        running,
+                        can_start,
+                        login,
+                    };
+                    let menu = menu_entries(components);
+                    assert!(!matches!(menu.first(), Some(MenuEntry::Separator)));
+                    assert!(!matches!(menu.last(), Some(MenuEntry::Separator)));
+                    assert!(!menu
+                        .windows(2)
+                        .any(|pair| matches!(pair, [MenuEntry::Separator, MenuEntry::Separator])));
+                    let mut actions = Vec::new();
+                    for item in menu {
+                        match item {
+                            MenuEntry::Action(action) => actions.push(action),
+                            MenuEntry::Submenu(_, members) => {
+                                let before = actions.len();
+                                actions.extend(
+                                    members
+                                        .iter()
+                                        .copied()
+                                        .filter(|action| components.shows(*action)),
+                                );
+                                assert!(actions.len() > before);
+                            }
+                            MenuEntry::Separator => {}
+                        }
+                    }
+                    actions.sort_by_key(|action| *action as u8);
+                    assert_eq!(
+                        actions,
+                        ACTIONS
+                            .iter()
+                            .copied()
+                            .filter(|action| components.shows(*action))
+                            .collect::<Vec<_>>()
+                    );
+                    assert!(actions
+                        .iter()
+                        .all(|action| Action::from_id(*action as usize) == Some(*action)));
+                }
+            }
         }
     }
 

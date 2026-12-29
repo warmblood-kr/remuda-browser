@@ -1,4 +1,4 @@
-use super::{Action, Notice, Tray, ACTIONS};
+use super::{menu_entries, Action, Components, MenuEntry, Notice, Tray};
 use std::{
     io,
     ptr::{null, null_mut},
@@ -17,10 +17,10 @@ use windows_sys::{
                 AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW,
                 DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW,
                 GetCursorPos, GetMessageW, LoadIconW, MessageBoxW, PostMessageW, RegisterClassW,
-                SetForegroundWindow, SetTimer, TrackPopupMenu, UnregisterClassW, IDI_APPLICATION,
-                IDYES, MB_DEFBUTTON2, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO,
-                MF_STRING, MSG, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CONTEXTMENU,
-                WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+                SetForegroundWindow, SetTimer, TrackPopupMenu, UnregisterClassW, HMENU,
+                IDI_APPLICATION, IDYES, MB_DEFBUTTON2, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK,
+                MB_YESNO, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+                WM_APP, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
             },
         },
     },
@@ -203,15 +203,7 @@ fn show_menu(window: HWND, tray: &Tray) {
             return;
         }
         let mut cursor = POINT::default();
-        let components = tray.components();
-        let ready = ACTIONS
-            .iter()
-            .copied()
-            .filter(|action| components.shows(*action))
-            .all(|action| {
-                let title = wide(action.label());
-                AppendMenuW(menu, MF_STRING, action as usize, title.as_ptr()) != 0
-            });
+        let ready = populate_popup(menu, tray.components());
         if ready && GetCursorPos(&mut cursor) != 0 {
             SetForegroundWindow(window);
             let action = TrackPopupMenu(
@@ -230,6 +222,47 @@ fn show_menu(window: HWND, tray: &Tray) {
             }
         }
         DestroyMenu(menu);
+    }
+}
+
+fn populate_popup(menu: HMENU, components: Components) -> bool {
+    menu_entries(components).into_iter().all(|entry| {
+        // SAFETY: The caller owns the root popup. Attach each child or destroy
+        // it on failure; DestroyMenu on the root also destroys attached children.
+        unsafe {
+            match entry {
+                MenuEntry::Action(action) => append_action(menu, action),
+                MenuEntry::Separator => AppendMenuW(menu, MF_SEPARATOR, 0, null()) != 0,
+                MenuEntry::Submenu(label, actions) => {
+                    let submenu = CreatePopupMenu();
+                    if submenu.is_null() {
+                        return false;
+                    }
+                    let ready = actions
+                        .iter()
+                        .copied()
+                        .filter(|action| components.shows(*action))
+                        .all(|action| append_action(submenu, action))
+                        && AppendMenuW(menu, MF_POPUP, submenu as usize, wide(label).as_ptr()) != 0;
+                    if !ready {
+                        DestroyMenu(submenu);
+                    }
+                    ready
+                }
+            }
+        }
+    })
+}
+
+fn append_action(menu: HMENU, action: Action) -> bool {
+    // SAFETY: The caller owns the popup and Win32 copies the label.
+    unsafe {
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            action as usize,
+            wide(action.label()).as_ptr(),
+        ) != 0
     }
 }
 
@@ -271,5 +304,70 @@ pub(super) fn confirm_stop(message: &str) -> bool {
             w!("Stop Remuda Node"),
             MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
         ) == IDYES
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetMenuItemCount, GetMenuItemID, GetMenuState, GetSubMenu, MF_BYPOSITION,
+    };
+
+    #[test]
+    fn native_popup_delivers_the_same_command_ids_from_nested_entries() {
+        let components = Components {
+            browser: true,
+            managed: true,
+            node: true,
+            running: true,
+            login: Some(false),
+            ..Components::default()
+        };
+        // SAFETY: The test owns the menus on this thread, and opens no windows.
+        unsafe {
+            let root = CreatePopupMenu();
+            assert!(!root.is_null());
+            assert!(populate_popup(root, components));
+            let mut top = Vec::new();
+            let mut nested = Vec::new();
+            let mut separators = 0;
+            for index in 0..GetMenuItemCount(root) {
+                let child = GetSubMenu(root, index);
+                if !child.is_null() {
+                    for index in 0..GetMenuItemCount(child) {
+                        assert!(GetSubMenu(child, index).is_null());
+                        nested.push(Action::from_id(GetMenuItemID(child, index) as usize).unwrap());
+                    }
+                } else if GetMenuState(root, index as u32, MF_BYPOSITION) & MF_SEPARATOR != 0 {
+                    separators += 1;
+                } else {
+                    top.push(Action::from_id(GetMenuItemID(root, index) as usize).unwrap());
+                }
+            }
+            assert_ne!(DestroyMenu(root), 0);
+            assert_eq!(separators, 3);
+            assert_eq!(
+                top,
+                [
+                    Action::Open,
+                    Action::Updates,
+                    Action::Connect,
+                    Action::Status,
+                    Action::Invite,
+                    Action::UpgradeBrowser,
+                    Action::Quit
+                ]
+            );
+            assert_eq!(
+                nested,
+                [
+                    Action::Stop,
+                    Action::UpgradeNode,
+                    Action::EnableLogin,
+                    Action::About
+                ]
+            );
+        }
     }
 }
