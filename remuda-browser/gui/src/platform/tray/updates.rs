@@ -6,8 +6,10 @@ use gpui::{
 use gpui_kit::base::Button;
 use remuda::workspace::onboarding::{self, UpdateRow, UpdateStatus};
 use std::{
+    cell::Cell,
     collections::BTreeMap,
     path::{Path, PathBuf},
+    rc::Rc,
     time::Duration,
 };
 
@@ -18,15 +20,16 @@ use job::{Action, Operation, Phase};
 pub(super) fn open() {
     gpui_kit::application().run(|app: &mut App| {
         crate::widgets::init_kit(app);
+        let updating = Rc::new(Cell::new(false));
+        keep_alive_during_update(app, updating.clone());
         let bounds = Bounds::centered(None, size(px(650.), px(590.)), app);
         let opened = app.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
-            |window, cx| updates_view(window, cx, onboarding::desktop_cli()),
+            move |window, cx| updates_view(window, cx, onboarding::desktop_cli(), updating),
         );
-        app.on_window_closed(|app, _| app.quit()).detach();
         crate::workspace::activate_when_opened(app, opened, |app, error| {
             eprintln!("Cannot open Remuda Updates: {error}");
             app.quit();
@@ -34,11 +37,28 @@ pub(super) fn open() {
     });
 }
 
-fn updates_view(window: &mut Window, cx: &mut App, cli: Option<PathBuf>) -> gpui::Entity<Updates> {
+fn keep_alive_during_update(app: &mut App, updating: Rc<Cell<bool>>) {
+    // Windows otherwise quits automatically on the last window. Keep the CLI's
+    // pipes open until the worker exits even if the user dismisses Updates.
+    app.set_quit_mode(gpui::QuitMode::Explicit);
+    app.on_window_closed(move |app, _| {
+        if !updating.get() {
+            app.quit();
+        }
+    })
+    .detach();
+}
+
+fn updates_view(
+    window: &mut Window,
+    cx: &mut App,
+    cli: Option<PathBuf>,
+    updating: Rc<Cell<bool>>,
+) -> gpui::Entity<Updates> {
     window.set_window_title("Remuda Updates");
     crate::workspace::apply_theme(window, cx);
     cx.new(|cx| {
-        let mut view = Updates::new(cli);
+        let mut view = Updates::new(cli, updating);
         view.refresh(cx);
         view
     })
@@ -84,14 +104,14 @@ struct Updates {
     login: Option<Result<bool, String>>,
     settings_open: bool,
     list_scroll: ScrollHandle,
-    active: Option<String>,
+    updating: Rc<Cell<bool>>,
     outcomes: BTreeMap<String, Outcome>,
 }
 
 const SETTINGS: &str = "settings";
 
 impl Updates {
-    fn new(cli: Option<PathBuf>) -> Self {
+    fn new(cli: Option<PathBuf>, updating: Rc<Cell<bool>>) -> Self {
         let status_error = cli
             .is_none()
             .then(|| "Cannot locate the Remuda CLI. Open Updates from the installed tray.".into());
@@ -103,7 +123,7 @@ impl Updates {
             login: None,
             settings_open: false,
             list_scroll: ScrollHandle::new(),
-            active: None,
+            updating,
             outcomes: BTreeMap::new(),
         }
     }
@@ -150,7 +170,8 @@ impl Updates {
                 return;
             }
         };
-        self.active = Some(key.clone());
+        let updating = self.updating.clone();
+        updating.set(true);
         self.outcomes.insert(key.clone(), Outcome::Running(phase));
         cx.notify();
         cx.spawn(async move |view, cx| {
@@ -166,6 +187,7 @@ impl Updates {
                 .recv()
                 .await
                 .unwrap_or_else(|_| Err("The update worker stopped.".into()));
+            updating.set(false);
             let _ = view.update(cx, |view, cx| {
                 let phase = match view.outcomes.get(&key) {
                     Some(Outcome::Running(phase)) => *phase,
@@ -178,16 +200,20 @@ impl Updates {
                         Err(error) => Outcome::Failed(phase, error),
                     },
                 );
-                view.active = None;
                 view.refresh(cx);
                 cx.notify();
+            });
+            cx.update(|app| {
+                if app.windows().is_empty() {
+                    app.quit();
+                }
             });
         })
         .detach();
     }
 
     fn can_update(&self) -> bool {
-        self.active.is_none() && !self.checking && self.status_error.is_none()
+        !self.updating.get() && !self.checking && self.status_error.is_none()
     }
 
     fn row(&self, row: &UpdateRow, cx: &mut Context<Self>) -> impl IntoElement {
@@ -425,7 +451,7 @@ impl Render for Updates {
                                 "Check again"
                             },
                         )
-                        .disabled(self.cli.is_none() || self.checking || self.active.is_some())
+                        .disabled(self.cli.is_none() || self.checking || self.updating.get())
                         .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
                     ),
             )

@@ -66,11 +66,13 @@ esac
     )
     .unwrap();
     fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    let updating = Rc::new(Cell::new(false));
+    cx.update(|app| keep_alive_during_update(app, updating.clone()));
     let (updates, cx) = cx.add_window_view(|window, cx| {
         crate::widgets::init_kit(cx);
         crate::workspace::apply_theme(window, cx);
         window.set_window_title("Remuda Updates");
-        let mut view = Updates::new(Some(cli.clone()));
+        let mut view = Updates::new(Some(cli.clone()), updating.clone());
         view.refresh(cx);
         view
     });
@@ -158,4 +160,30 @@ esac
         fs::read_to_string(directory.path().join("invoked")).unwrap(),
         "browser\ntui\n"
     );
+    // Closing the only window must not cut the pipes of the running command.
+    fs::remove_file(directory.path().join("continue-browser")).unwrap();
+    scroll(cx, 600.);
+    click(cx, "update-app browser");
+    wait(cx, "download before closing", &|view| {
+        matches!(
+            view.outcomes.get("app browser"),
+            Some(Outcome::Running(Phase::Downloading { .. }))
+        )
+    });
+    cx.update(|window, _| window.remove_window());
+    assert!(updating.get());
+    fs::write(directory.path().join("continue-browser"), []).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while updating.get() {
+        cx.run_until_parked();
+        assert!(
+            Instant::now() < deadline,
+            "update should finish after closing the window"
+        );
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert!(matches!(
+        updates.read_with(cx, |view, _| view.outcomes.get("app browser").cloned()),
+        Some(Outcome::Completed)
+    ));
 }
