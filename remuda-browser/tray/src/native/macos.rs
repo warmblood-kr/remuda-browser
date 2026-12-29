@@ -1,4 +1,4 @@
-use super::{Action, Notice, Tray, ACTIONS};
+use super::{menu_entries, Action, Components, MenuEntry, Notice, Tray};
 use objc2::{define_class, msg_send, rc::Retained, sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSApplicationActivationPolicy,
@@ -8,10 +8,12 @@ use objc2_app_kit::{
 use objc2_foundation::{ns_string, MainThreadMarker, NSData, NSObject, NSSize, NSString, NSTimer};
 use std::{cell::OnceCell, io};
 
-type Controls = (
-    Retained<NSStatusBarButton>,
-    Vec<(Action, Retained<NSMenuItem>)>,
-);
+struct Controls {
+    button: Retained<NSStatusBarButton>,
+    menu: Retained<NSMenu>,
+    components: std::cell::Cell<Option<Components>>,
+    badge: std::cell::Cell<bool>,
+}
 
 #[derive(Default)]
 struct TrayState {
@@ -29,7 +31,7 @@ define_class!(
     impl TrayActions {
         #[unsafe(method(selectRemudaAction:))]
         fn select(&self, sender: &NSMenuItem) {
-            let Some(action) = ACTIONS.get(sender.tag() as usize).copied() else {
+            let Some(action) = Action::from_id(sender.tag() as usize) else {
                 return;
             };
             if action == Action::Quit {
@@ -48,24 +50,25 @@ define_class!(
 
 impl TrayActions {
     fn refresh(&self) {
-        if let (Some(tray), Some((button, items))) =
-            (self.ivars().tray.get(), self.ivars().controls.get())
+        if let (Some(tray), Some(controls)) = (self.ivars().tray.get(), self.ivars().controls.get())
         {
             let components = tray.components();
-            for (action, item) in items {
-                item.setHidden(!components.shows(*action));
-                if *action == Action::Updates {
-                    item.setTitle(&NSString::from_str(action.label()));
-                }
-            }
             let badge = super::updates_available();
-            button.setToolTip(Some(if badge {
+            if controls.components.replace(Some(components)) != Some(components)
+                || controls.badge.get() != badge
+            {
+                // Keep the visible menu stable during tracking. This timer is in
+                // the default run-loop mode, so a rebuild happens after dismissal.
+                self.populate_menu(&controls.menu, components);
+            }
+            controls.badge.set(badge);
+            controls.button.setToolTip(Some(if badge {
                 ns_string!("Remuda · Updates available")
             } else {
                 ns_string!("Remuda")
             }));
-            if button.image().is_some() {
-                button.setTitle(if badge {
+            if controls.button.image().is_some() {
+                controls.button.setTitle(if badge {
                     ns_string!("•")
                 } else {
                     ns_string!("")
@@ -73,6 +76,48 @@ impl TrayActions {
             }
             tray.show_notices();
         }
+    }
+
+    fn populate_menu(&self, menu: &NSMenu, components: Components) {
+        menu.removeAllItems();
+        for entry in menu_entries(components) {
+            match entry {
+                MenuEntry::Action(action) => self.add_action(menu, action),
+                MenuEntry::Separator => menu.addItem(&NSMenuItem::separatorItem(self.mtm())),
+                MenuEntry::Submenu(title, actions) => {
+                    let submenu = NSMenu::new(self.mtm());
+                    for action in actions
+                        .iter()
+                        .copied()
+                        .filter(|action| components.shows(*action))
+                    {
+                        self.add_action(&submenu, action);
+                    }
+                    // SAFETY: The parent presents a submenu and has no action selector.
+                    let parent = unsafe {
+                        menu.addItemWithTitle_action_keyEquivalent(
+                            &NSString::from_str(title),
+                            None,
+                            ns_string!(""),
+                        )
+                    };
+                    parent.setSubmenu(Some(&submenu));
+                }
+            }
+        }
+    }
+
+    fn add_action(&self, menu: &NSMenu, action: Action) {
+        // SAFETY: This selector belongs to the target retained until app.run returns.
+        let item = unsafe {
+            menu.addItemWithTitle_action_keyEquivalent(
+                &NSString::from_str(action.label()),
+                Some(sel!(selectRemudaAction:)),
+                ns_string!(""),
+            )
+        };
+        item.setTag(action as isize);
+        unsafe { item.setTarget(Some(self)) };
     }
 }
 
@@ -88,21 +133,6 @@ pub(super) fn run(tray: Tray) -> io::Result<()> {
     let target: Retained<TrayActions> = unsafe { msg_send![super(target), init] };
     let _ = target.ivars().tray.set(tray);
     let menu = NSMenu::new(mtm);
-    let mut items = Vec::new();
-    for (index, action) in ACTIONS.iter().copied().enumerate() {
-        // SAFETY: This selector belongs to the target retained until app.run returns.
-        let item = unsafe {
-            menu.addItemWithTitle_action_keyEquivalent(
-                &NSString::from_str(action.label()),
-                Some(sel!(selectRemudaAction:)),
-                ns_string!(""),
-            )
-        };
-        item.setTag(index as isize);
-        unsafe { item.setTarget(Some(&target)) };
-        items.push((action, item));
-    }
-
     let status_bar = NSStatusBar::systemStatusBar();
     let item = status_bar.statusItemWithLength(NSVariableStatusItemLength);
     let button = item
@@ -118,7 +148,12 @@ pub(super) fn run(tray: Tray) -> io::Result<()> {
         button.setTitle(ns_string!("Remuda"));
     }
     item.setMenu(Some(&menu));
-    let _ = target.ivars().controls.set((button, items));
+    let _ = target.ivars().controls.set(Controls {
+        button,
+        menu,
+        components: Default::default(),
+        badge: Default::default(),
+    });
     target.refresh();
     // SAFETY: AppKit runs the timer on this thread and the target implements the selector.
     let timer = unsafe {
