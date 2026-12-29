@@ -198,6 +198,25 @@ impl Overview {
                     }
                     KeyCode::Up => participants.scroll_up(),
                     KeyCode::Down => participants.scroll_down(),
+                    KeyCode::Enter
+                        if !self
+                            .reply
+                            .as_ref()
+                            .is_some_and(ReplyDraft::holds_submission) =>
+                    {
+                        if let (Some(inbox), Some(recipient)) = (
+                            self.inbox.as_ref(),
+                            participants.reply_recipient(thread.target.source.destination()),
+                        ) {
+                            if let Some(parent) = thread
+                                .reply_parent()
+                                .and_then(|parent| parent.addressed_to(recipient))
+                            {
+                                thread.participants = None;
+                                self.reply = Some(ReplyDraft::prepare(parent, inbox));
+                            }
+                        }
+                    }
                     _ => {}
                 }
                 return;
