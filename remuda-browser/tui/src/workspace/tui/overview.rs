@@ -2,6 +2,7 @@
 
 pub(super) mod compose;
 mod participants;
+mod removal;
 mod reply;
 
 use super::conversation::{plain_lines, plain_row};
@@ -10,6 +11,7 @@ use crate::terminal::keybindings::Snapshot;
 use compose::Compose;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind};
 use participants::Participants;
+use removal::Removal;
 use remuda_client_core::inbox::{
     group_reply_parent, topics, Coverage, Failure, HistoryCursor, HistoryDirection, Inbox,
     InboxSource, Message, Page, Reply, Request, Selection, WorkspaceHistory, WorkspaceInboxOp,
@@ -32,6 +34,7 @@ pub(super) struct Overview {
     thread: Option<Thread>,
     thread_job: Option<ThreadJob>,
     reply: Option<ReplyDraft>,
+    removal: Option<Removal>,
     chat: Option<Compose>,
     forward: Option<Compose>,
 }
@@ -97,6 +100,7 @@ impl Overview {
             thread: None,
             thread_job: None,
             reply: None,
+            removal: None,
             chat: None,
             forward: None,
         }
@@ -166,6 +170,55 @@ impl Overview {
             }
         }
         false
+    }
+
+    fn removal_event(&mut self, event: &Event) -> bool {
+        let (Some(thread), Some(inbox)) = (&mut self.thread, &self.inbox) else {
+            return false;
+        };
+        if thread.participants.is_none() || !inbox.supports_direct_reply() {
+            return false;
+        }
+        let Event::Key(key) = event else { return false };
+        if key.kind != KeyEventKind::Press || !key.modifiers.is_empty() {
+            return false;
+        }
+        if let Some(removal) = self
+            .removal
+            .as_mut()
+            .filter(|draft| draft.applies(&thread.target))
+        {
+            if removal.visible() {
+                if removal.event(key.code, inbox) {
+                    if let Some(parent) = thread.group_parent() {
+                        thread.participants =
+                            Some(Participants::load(inbox.clone(), &thread.target, parent));
+                    }
+                    self.removal = None;
+                }
+                return true;
+            }
+            if key.code == KeyCode::Char('d') {
+                removal.show();
+                return true;
+            }
+        }
+        if key.code != KeyCode::Char('d')
+            || self.removal.as_ref().is_some_and(Removal::holds_request)
+        {
+            return false;
+        }
+        self.removal = thread.group_message().and_then(|message| {
+            Removal::review(
+                &thread.target,
+                message,
+                thread
+                    .participants
+                    .as_ref()?
+                    .removal_intent(thread.target.source.destination())?,
+            )
+        });
+        self.removal.is_some()
     }
 
     fn event(&mut self, event: &Event, keymap: &Snapshot) {
@@ -358,7 +411,7 @@ impl Overview {
         candidates: impl FnOnce() -> Vec<Selection>,
     ) -> bool {
         if self.active() {
-            if !self.compose_event(event, keymap, candidates) {
+            if !self.removal_event(event) && !self.compose_event(event, keymap, candidates) {
                 self.event(event, keymap);
             }
         } else if matches!(event, Event::Key(key) if shortcut(*key)) && can_open() {
@@ -394,6 +447,9 @@ impl Overview {
         }
         if let Some(reply) = &mut self.reply {
             reply.poll();
+        }
+        if let Some(removal) = &mut self.removal {
+            removal.poll();
         }
         self.poll_thread();
         if let Some(job) = &self.job {
@@ -474,6 +530,13 @@ impl Overview {
         }
         if let Some(thread) = &mut self.thread {
             if let Some(participants) = &mut thread.participants {
+                if let Some(removal) = self
+                    .removal
+                    .as_ref()
+                    .filter(|draft| draft.visible() && draft.applies(&thread.target))
+                {
+                    return Some(removal.frame(cols, rows));
+                }
                 return Some(participants.frame(
                     thread.target.source.destination(),
                     cols.into(),

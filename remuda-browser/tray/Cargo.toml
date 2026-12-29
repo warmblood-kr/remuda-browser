@@ -9,7 +9,7 @@ publish = false
 [workspace]
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
-remuda = { package = "remuda-node", git = "https://github.com/warmblood-kr/remuda.git", rev = "d91711ac8759cf8ea8e5a08df29e69a0d498b600" }
+remuda = { package = "remuda-node", git = "https://github.com/warmblood-kr/remuda.git", rev = "b8c57845d77a8ce3bd7a8aba434687dfea85b28b" }
 
 serde_json = "1"
 
@@ -33,4 +33,4 @@ windows-sys = { version = "0.61.2", features = [
 tempfile = "3"
 
 [patch.crates-io]
-portable-pty = { git = "https://github.com/warmblood-kr/remuda.git", rev = "d91711ac8759cf8ea8e5a08df29e69a0d498b600" }
+portable-pty = { git = "https://github.com/warmblood-kr/remuda.git", rev = "b8c57845d77a8ce3bd7a8aba434687dfea85b28b" }
