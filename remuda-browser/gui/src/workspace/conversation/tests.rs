@@ -32,6 +32,7 @@ impl Inbox for Fixture {
             }
             InboxOp::ReplyEvents { .. } => json!({ "events": [], "after_seq": 0 }),
             InboxOp::Reply { .. } => return Ok(Response::Uncertain),
+            InboxOp::ButlerTaskResult { .. } => panic!("unexpected tunnel result lookup"),
             InboxOp::ScheduledMail { .. } => panic!("unexpected schedule request"),
             InboxOp::SessionInbox { .. } => panic!("unexpected session inbox request"),
             InboxOp::DirectReply { .. } | InboxOp::GuardedGroupReply { .. } | InboxOp::ScopedForward { .. } => {
