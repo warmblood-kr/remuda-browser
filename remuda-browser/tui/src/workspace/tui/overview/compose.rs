@@ -8,6 +8,7 @@ use crate::terminal::{
 use crossterm::event::{Event, KeyCode, KeyEventKind};
 use remuda_client_core::inbox::{
     Failure, GroupRecipient, Inbox, RecipientRole, Reply, Request, ScopedRequest, Selection,
+    TopicRoster,
 };
 use remuda_core::{workspace::inbox::InboxOp, SessionSummary};
 use std::sync::{mpsc, Arc};
@@ -41,6 +42,7 @@ enum Step {
 
 enum Origin {
     Chat,
+    Topic(ThreadTarget, TopicRoster),
     Forward(ThreadTarget),
 }
 
@@ -103,6 +105,54 @@ impl Compose {
         Self::new(Origin::Chat, Vec::new(), candidates, Step::Recipients)
     }
 
+    pub(super) fn topic(
+        thread: ThreadTarget,
+        roster: TopicRoster,
+        candidates: Vec<Selection>,
+    ) -> Self {
+        let mut candidates = Self::topic_candidates(&thread, candidates);
+        for recipient in &roster.active {
+            let selection = Selection {
+                name: recipient.session.clone(),
+                instance: recipient.instance_id.clone(),
+                peer: recipient.node.clone(),
+            };
+            if !candidates.contains(&selection) {
+                candidates.push(selection);
+            }
+        }
+        let mut form = Self::new(
+            Origin::Topic(thread, roster.clone()),
+            Vec::new(),
+            candidates,
+            Step::Recipients,
+        );
+        for (candidate, role) in form.candidates.iter().zip(&mut form.roles) {
+            *role = roster
+                .active
+                .iter()
+                .find(|recipient| {
+                    recipient.session == candidate.name
+                        && recipient.instance_id == candidate.instance
+                        && recipient.node == candidate.peer
+                })
+                .map(|recipient| recipient.role);
+        }
+        form
+    }
+
+    fn topic_candidates(thread: &ThreadTarget, candidates: Vec<Selection>) -> Vec<Selection> {
+        candidates
+            .into_iter()
+            .filter_map(|mut candidate| {
+                if candidate.peer.is_none() {
+                    candidate.peer = Some(thread.source.default_mailbox()?.to_owned());
+                }
+                Some(candidate)
+            })
+            .collect()
+    }
+
     fn new(
         origin: Origin,
         messages: Vec<(String, String)>,
@@ -128,18 +178,22 @@ impl Compose {
         }
     }
 
-    fn is_chat(&self) -> bool {
-        matches!(self.origin, Origin::Chat)
+    fn starts_root(&self) -> bool {
+        !matches!(self.origin, Origin::Forward(_))
+    }
+
+    fn is_topic(&self) -> bool {
+        matches!(self.origin, Origin::Topic(..))
     }
 
     pub(super) fn saved_chat(&self) -> bool {
-        self.is_chat() && matches!(self.step, Step::Saved(_))
+        matches!(self.origin, Origin::Chat) && matches!(self.step, Step::Saved(_))
     }
 
     pub(super) fn applies(&self, thread: Option<&ThreadTarget>) -> bool {
         match (&self.origin, thread) {
             (Origin::Chat, None) => true,
-            (Origin::Forward(original), Some(thread)) => {
+            (Origin::Forward(original) | Origin::Topic(original, _), Some(thread)) => {
                 original.id == thread.id
                     && original.source.destination() == thread.source.destination()
             }
@@ -182,12 +236,18 @@ impl Compose {
                 self.pending = None;
                 self.step = Step::Saved(queued);
             }
-            Answer::Submitted(_, result) if self.is_chat() => {
-                self.lost = true;
-                let detail = result.err().map(|error| error.message);
+            Answer::Submitted(request, result) if self.starts_root() => {
+                let detail = result.err();
+                if !request.supports_compose_confirmation() {
+                    self.lost = true;
+                } else if detail.as_ref().is_none_or(|error| error.uncertain) {
+                    self.pending = Some(request);
+                } else {
+                    self.step = Step::Note;
+                }
                 self.notice = Some(detail.map_or_else(
                     || "Send unconfirmed. Draft kept. Check the source Inbox.".into(),
-                    |detail| format!("Send unconfirmed. Draft kept. {detail}"),
+                    |error| error.message,
                 ));
             }
             Answer::Submitted(request, Err(error)) => {
@@ -198,26 +258,38 @@ impl Compose {
         }
     }
 
-    fn run(&mut self, inbox: &Arc<dyn Inbox>, mut request: ScopedRequest) {
+    fn run(&mut self, inbox: &Arc<dyn Inbox>, mut request: ScopedRequest, confirm: bool) {
         let inbox = Arc::clone(inbox);
-        let chat = self.is_chat();
+        let root = self.starts_root();
         let (send, receive) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
-            let result = if chat {
-                request.execute(inbox.as_ref())
-            } else {
-                request.submit_forward(inbox.as_ref(), false)
+            let result = match (root, confirm) {
+                (true, true) => request.confirm_composition(inbox.as_ref()),
+                (true, false) => request.submit_composition(inbox.as_ref()),
+                (false, _) => request.submit_forward(inbox.as_ref(), false),
             };
             let _ = send.send(Answer::Submitted(request, result));
         });
         self.worker = Some(receive);
     }
 
-    fn prepare_chat(&mut self, inbox: &Arc<dyn Inbox>, request: Request) {
+    fn prepare_root(&mut self, inbox: &Arc<dyn Inbox>, request: Request) {
+        let scope = match &self.origin {
+            Origin::Topic(thread, roster) => Some((thread.source.clone(), roster.clone())),
+            _ => None,
+        };
         let inbox = Arc::clone(inbox);
         let (send, receive) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
-            let _ = send.send(Answer::Prepared(request.prepare_chat(inbox.as_ref())));
+            let prepared = match scope {
+                Some((source, roster)) => request
+                    .scoped(source, None)
+                    .and_then(|request| request.prepare_composition(inbox.as_ref(), Some(roster))),
+                None => request
+                    .prepare_chat(inbox.as_ref())
+                    .and_then(|request| request.prepare_composition(inbox.as_ref(), None)),
+            };
+            let _ = send.send(Answer::Prepared(prepared));
         });
         self.worker = Some(receive);
     }
@@ -227,6 +299,10 @@ impl Compose {
     }
 
     fn recipients(&mut self, current: Vec<Selection>) -> Option<Vec<GroupRecipient>> {
+        let current = match &self.origin {
+            Origin::Topic(thread, _) => Self::topic_candidates(thread, current),
+            _ => current,
+        };
         let mut recipients = Vec::new();
         for (candidate, role) in self.candidates.iter().zip(&self.roles) {
             let Some(role) = role else {
@@ -260,17 +336,17 @@ impl Compose {
                     text: (!text.trim().is_empty()).then(|| text.to_owned()),
                 });
                 match request.scoped(thread.source.clone(), None) {
-                    Ok(request) => self.run(inbox, request),
+                    Ok(request) => self.run(inbox, request, false),
                     Err(error) => self.notice = Some(error.message),
                 }
             }
-            Origin::Chat => {
+            Origin::Chat | Origin::Topic(..) => {
                 if text.trim().is_empty() || text.len() > 64 * 1024 {
                     self.notice = Some("Write a message of up to 64 KiB.".into());
                     return;
                 }
                 let title = self.subject.text().trim();
-                self.prepare_chat(
+                self.prepare_root(
                     inbox,
                     Request::Group(InboxOp::SendMany {
                         recipients,
@@ -311,7 +387,7 @@ impl Compose {
                 return false;
             }
             self.step = match self.step {
-                Step::Note if self.is_chat() => Step::Subject,
+                Step::Note if self.starts_root() => Step::Subject,
                 Step::Note | Step::Subject => Step::Recipients,
                 Step::Review(_) => Step::Note,
                 _ => return true,
@@ -323,13 +399,17 @@ impl Compose {
             return false;
         }
         if self.lost {
-            return self.is_chat() && key.modifiers.is_empty() && key.code == KeyCode::Char('x');
+            return self.starts_root()
+                && key.modifiers.is_empty()
+                && key.code == KeyCode::Char('x');
         }
         if let Some(request) = &self.pending {
             if key.modifiers.is_empty() && key.code == KeyCode::Char('c') {
-                self.run(inbox, request.clone());
+                self.run(inbox, request.clone(), true);
             }
-            return false;
+            return self.starts_root()
+                && key.modifiers.is_empty()
+                && key.code == KeyCode::Char('x');
         }
         match self.step {
             Step::Message if key.modifiers.is_empty() => match key.code {
@@ -363,7 +443,7 @@ impl Compose {
                     }
                 }
                 KeyCode::Enter if self.ready() => {
-                    self.step = if self.is_chat() {
+                    self.step = if self.starts_root() {
                         Step::Subject
                     } else {
                         Step::Note
@@ -377,7 +457,9 @@ impl Compose {
                     ComposerAction::Submit(_)
                 ) {
                     let title = self.subject.text().trim();
-                    if title.len() > 512 || title.chars().any(char::is_control) {
+                    if self.is_topic() && title.is_empty() {
+                        self.notice = Some("Enter a title for this topic.".into());
+                    } else if title.len() > 512 || title.chars().any(char::is_control) {
                         self.notice = Some("Enter a title of up to 512 bytes.".into());
                     } else {
                         self.notice = None;
@@ -396,7 +478,7 @@ impl Compose {
             Step::Review(ref request) if key.modifiers.is_empty() && key.code == KeyCode::Enter => {
                 let request = (**request).clone();
                 if self.recipients(candidates()).is_some() {
-                    self.run(inbox, request);
+                    self.run(inbox, request, false);
                 }
             }
             _ => {}
@@ -415,6 +497,10 @@ impl Compose {
                 )
             }
             (Origin::Chat, _) => "New Chat".into(),
+            (Origin::Topic(thread, _), _) => format!(
+                "New Topic · {}",
+                super::source_label(thread.source.destination())
+            ),
             (Origin::Forward(thread), _) => {
                 format!(
                     "Forward · {}",
@@ -424,7 +510,7 @@ impl Compose {
         }];
         let controls = if self.worker.is_some() {
             lines.push(
-                if self.is_chat() {
+                if self.starts_root() {
                     "Checking Inbox…"
                 } else {
                     "Checking Forward…"
@@ -433,15 +519,20 @@ impl Compose {
             );
             "Esc hide"
         } else if self.lost {
-            if self.is_chat() {
+            if self.starts_root() {
                 lines.extend(self.note.display_lines("Message: ", width, 3));
                 "Esc hide · x close draft after checking Inbox"
             } else {
                 "Esc hide"
             }
         } else if self.pending.is_some() {
-            lines.extend(self.note.display_lines("Note: ", width, 3));
-            "c check saved copy · Esc hide"
+            if self.starts_root() {
+                lines.extend(self.note.display_lines("Message: ", width, 3));
+                "c check saved copy · Esc hide · x close draft"
+            } else {
+                lines.extend(self.note.display_lines("Note: ", width, 3));
+                "c check saved copy · Esc hide"
+            }
         } else {
             match self.step {
                 Step::Message => {
@@ -479,7 +570,7 @@ impl Compose {
                             }),
                     );
                     if self.ready() {
-                        if self.is_chat() {
+                        if self.starts_root() {
                             "↑↓ select · t To · c CC · Enter title · Esc cancel"
                         } else {
                             "↑↓ select · t To · c CC · Enter note · Esc cancel"
@@ -489,10 +580,15 @@ impl Compose {
                     }
                 }
                 Step::Subject => {
-                    lines.extend(self.subject.display_lines("Title (optional): ", width, 2));
+                    let title = if self.is_topic() {
+                        "Title: "
+                    } else {
+                        "Title (optional): "
+                    };
+                    lines.extend(self.subject.display_lines(title, width, 2));
                     "Enter message · Esc recipients"
                 }
-                Step::Note if self.is_chat() => {
+                Step::Note if self.starts_root() => {
                     lines.extend(self.note.display_lines("Message: ", width, 3));
                     "Enter review · Esc title"
                 }
@@ -519,16 +615,19 @@ impl Compose {
                     lines.extend(self.note.display_lines("Message: ", width, 3));
                     "Enter send · Esc edit"
                 }
-                Step::Saved(queued) if self.is_chat() => {
-                    lines.push(
-                        if queued {
-                            "Chat saved · remote delivery queued"
-                        } else {
-                            "Chat saved to Inbox"
-                        }
-                        .into(),
-                    );
-                    "Esc Chat"
+                Step::Saved(queued) if self.starts_root() => {
+                    let kind = if self.is_topic() { "Topic" } else { "Chat" };
+                    let destination = if queued {
+                        " · remote delivery queued"
+                    } else {
+                        " to Inbox"
+                    };
+                    lines.push(format!("{kind} saved{destination}"));
+                    if self.is_topic() {
+                        "Esc thread"
+                    } else {
+                        "Esc Chat"
+                    }
                 }
                 Step::Saved(queued) => {
                     lines.push(

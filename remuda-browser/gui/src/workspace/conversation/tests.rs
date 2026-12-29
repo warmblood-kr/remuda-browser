@@ -38,7 +38,8 @@ impl Inbox for Fixture {
             InboxOp::DirectReply { .. }
             | InboxOp::GuardedGroupReply { .. }
             | InboxOp::GuardedThreadRemove { .. }
-            | InboxOp::ScopedForward { .. } => {
+            | InboxOp::ScopedForward { .. }
+            | InboxOp::ScopedCompose { .. } => {
                 panic!("unexpected guarded inbox request")
             }
             InboxOp::ThreadRoster { .. }
