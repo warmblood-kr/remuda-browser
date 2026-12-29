@@ -1,7 +1,7 @@
 //! Read the roster held by the opened group's authenticated mailbox.
 
 use super::{plain_row, source_label, ThreadTarget};
-use remuda_client_core::inbox::{Failure, Inbox, Reply, Request, ThreadRoster};
+use remuda_client_core::inbox::{Failure, Inbox, Reply, Request, Selection, ThreadRoster};
 use remuda_core::workspace::inbox::{GroupRecipient, InboxOp, RecipientRole, ThreadRemovalIntent};
 use std::{
     collections::BTreeSet,
@@ -14,6 +14,7 @@ pub(super) struct Participants {
     offset: usize,
     selected: Option<usize>,
     marked: BTreeSet<usize>,
+    invite: Option<super::invite::Invite>,
 }
 
 impl Participants {
@@ -40,6 +41,7 @@ impl Participants {
             offset: 0,
             selected,
             marked: BTreeSet::new(),
+            invite: None,
         }
     }
 
@@ -91,6 +93,51 @@ impl Participants {
             .collect()
     }
 
+    fn can_invite(&self) -> bool {
+        self.selected.is_some()
+            && self
+                .roster
+                .as_ref()
+                .and_then(|roster| roster.as_ref().ok())
+                .is_some_and(|roster| roster.can_manage && roster.revision > 0)
+    }
+
+    pub(super) fn start_invite(&mut self, origin: &str, candidates: Vec<Selection>) {
+        if !self.can_invite() {
+            return;
+        }
+        let Some(Ok(roster)) = &self.roster else {
+            return;
+        };
+        self.invite = Some(super::invite::Invite::new(
+            candidates
+                .into_iter()
+                .filter(|candidate| {
+                    let Some(node) = candidate.peer.as_deref() else {
+                        return false;
+                    };
+                    !roster.members.iter().any(|member| {
+                        member.node.as_deref().unwrap_or(origin) == node
+                            && member.session == candidate.name
+                            && member.instance_id.as_deref() == Some(candidate.instance.as_str())
+                    })
+                })
+                .collect(),
+        ));
+    }
+
+    pub(super) fn inviting(&self) -> bool {
+        self.invite.is_some()
+    }
+
+    pub(super) fn invite(&mut self) -> Option<&mut super::invite::Invite> {
+        self.invite.as_mut()
+    }
+
+    pub(super) fn close_invite(&mut self) {
+        self.invite = None;
+    }
+
     pub(super) fn removal_intent(&self, origin: &str) -> Option<ThreadRemovalIntent> {
         let roster = self.roster.as_ref()?.as_ref().ok()?;
         if !roster.can_manage || !self.marked.is_empty() {
@@ -110,6 +157,9 @@ impl Participants {
     }
 
     pub(super) fn frame(&mut self, origin: &str, width: usize, height: usize) -> String {
+        if let Some(invite) = &self.invite {
+            return invite.frame(origin, width, height);
+        }
         if self.roster.is_none() {
             self.roster = match self.answer.try_recv() {
                 Ok(result) => Some(result),
@@ -164,6 +214,11 @@ impl Participants {
         };
         let footer = if self.removal_intent(origin).is_some() {
             format!("d remove · {footer}")
+        } else {
+            footer
+        };
+        let footer = if self.can_invite() {
+            format!("i invite · {footer}")
         } else {
             footer
         };

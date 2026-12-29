@@ -27,6 +27,10 @@ pub(super) enum Parent {
         target: GroupReplyTarget,
         recipients: Vec<GroupRecipient>,
     },
+    Admission {
+        target: GroupReplyTarget,
+        recipient: GroupRecipient,
+    },
 }
 
 impl Parent {
@@ -87,7 +91,9 @@ impl Parent {
     fn belongs_to(&self, thread: &ThreadTarget) -> bool {
         let (source, id) = match self {
             Self::Direct { target, .. } => (&target.source, &target.thread_id),
-            Self::Group { target, .. } => (&target.source, &target.thread_id),
+            Self::Group { target, .. } | Self::Admission { target, .. } => {
+                (&target.source, &target.thread_id)
+            }
         };
         source == thread.source.destination() && id == &thread.id
     }
@@ -99,16 +105,30 @@ impl Parent {
         (!recipients.is_empty()).then_some(Self::Group { target, recipients })
     }
 
+    pub(super) fn inviting(self, recipient: GroupRecipient) -> Option<Self> {
+        let Self::Group { target, .. } = self else {
+            return None;
+        };
+        Some(Self::Admission { target, recipient })
+    }
+
     fn selected_count(&self) -> usize {
         match self {
             Self::Group { recipients, .. } => recipients.len(),
-            Self::Direct { .. } => 0,
+            Self::Direct { .. } | Self::Admission { .. } => 0,
         }
     }
 
     fn operation(self, action: DirectReplyAction, audience: Option<String>) -> Option<InboxOp> {
         Some(match self {
             Self::Direct { target, .. } => InboxOp::DirectReply { target, action },
+            Self::Admission { target, recipient } => InboxOp::GuardedGroupReply {
+                target,
+                action: GroupReplyAction::Admit {
+                    recipient,
+                    intent: group_intent(action, audience)?,
+                },
+            },
             Self::Group { target, recipients } => InboxOp::GuardedGroupReply {
                 target,
                 action: match (action, recipients.as_slice()) {
@@ -142,24 +162,29 @@ impl Parent {
                     }
                     (action, _) => GroupReplyAction::SelectedSubset {
                         recipients,
-                        intent: match action {
-                            DirectReplyAction::Prepare => GroupReplySubsetIntent::Prepare,
-                            DirectReplyAction::Submit { text } => GroupReplySubsetIntent::Submit {
-                                text,
-                                audience: audience?,
-                            },
-                            DirectReplyAction::Confirm { text } => {
-                                GroupReplySubsetIntent::Confirm {
-                                    text,
-                                    audience: audience?,
-                                }
-                            }
-                        },
+                        intent: group_intent(action, audience)?,
                     },
                 },
             },
         })
     }
+}
+
+fn group_intent(
+    action: DirectReplyAction,
+    audience: Option<String>,
+) -> Option<GroupReplySubsetIntent> {
+    Some(match action {
+        DirectReplyAction::Prepare => GroupReplySubsetIntent::Prepare,
+        DirectReplyAction::Submit { text } => GroupReplySubsetIntent::Submit {
+            text,
+            audience: audience?,
+        },
+        DirectReplyAction::Confirm { text } => GroupReplySubsetIntent::Confirm {
+            text,
+            audience: audience?,
+        },
+    })
 }
 
 #[derive(Deserialize)]
@@ -177,6 +202,7 @@ struct Evidence {
     direct: Option<Status>,
     group: Option<Status>,
     selected_group: Option<Status>,
+    admission: Option<Status>,
     message_id: Option<String>,
     audience: Option<String>,
 }
@@ -286,13 +312,14 @@ impl Reply {
         };
         let submitting = job.submitting;
         self.job = None;
-        let group = matches!(self.parent, Parent::Group { .. });
+        let group = !matches!(self.parent, Parent::Direct { .. });
         let selected = self.parent.selected_count();
         let (status, message_id, audience) = reply.map_or((None, None, None), |reply| {
             let status = match &self.parent {
                 Parent::Direct { .. } => reply.direct,
                 Parent::Group { recipients, .. } if recipients.is_empty() => reply.group,
                 Parent::Group { .. } => reply.selected_group,
+                Parent::Admission { .. } => reply.admission,
             };
             (status, reply.message_id, reply.audience)
         });
@@ -446,10 +473,15 @@ impl Reply {
                 } else {
                     "recipients"
                 };
-                let title = match self.parent.selected_count() {
-                    0 => format!("Reply All to {count} {noun}"),
-                    1 => "Reply to selected participant".into(),
-                    _ => format!("Reply to {count} selected participants"),
+                let title = match &self.parent {
+                    Parent::Admission { recipient, .. } => {
+                        format!("Invite {} · sends to {count} {noun}", recipient.session)
+                    }
+                    _ => match self.parent.selected_count() {
+                        0 => format!("Reply All to {count} {noun}"),
+                        1 => "Reply to selected participant".into(),
+                        _ => format!("Reply to {count} selected participants"),
+                    },
                 };
                 let mut lines = vec![title];
                 lines.extend(rows.into_iter().skip(*offset).take(room));
@@ -482,12 +514,17 @@ impl Reply {
                     }
                     Parent::Group { .. } => "Managed Reply All unavailable · read only",
                     Parent::Direct { .. } => "Reply unavailable · read only",
+                    Parent::Admission { .. } => "Invitation unavailable · read only",
                 };
                 draft.iter().cloned().chain([reason.into()]).collect()
             }
             State::Draft(input) => {
                 let target = match &self.parent {
                     Parent::Direct { alias, .. } => format!("Reply to {alias}"),
+                    Parent::Admission { recipient, .. } => format!(
+                        "Invite {} and notify reviewed recipients",
+                        recipient.session
+                    ),
                     Parent::Group { recipients, .. } => match recipients.as_slice() {
                         [] => "Reply All to reviewed recipients".into(),
                         [recipient] => format!("Reply to {}", recipient.session),
@@ -504,6 +541,8 @@ impl Reply {
             State::Pending { text, .. } => {
                 let status = if self.job.is_some() {
                     "Checking submission…"
+                } else if matches!(self.parent, Parent::Admission { .. }) {
+                    "Invitation unconfirmed · c check status · draft kept"
                 } else {
                     "Reply unconfirmed · c check status · draft kept"
                 };
@@ -511,6 +550,9 @@ impl Reply {
                 lines.truncate(3);
                 lines.push(status.into());
                 lines
+            }
+            State::Confirmed if matches!(self.parent, Parent::Admission { .. }) => {
+                vec!["Invitation saved to Inbox".into()]
             }
             State::Confirmed => vec!["Reply saved to Inbox".into()],
         }
