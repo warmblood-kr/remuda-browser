@@ -66,24 +66,8 @@ impl Parent {
     }
 
     pub(super) fn group(thread: &ThreadTarget, message: &Message) -> Option<Self> {
-        let from = std::iter::once(&message.from)
-            .chain(
-                message
-                    .recipients
-                    .iter()
-                    .map(|recipient| &recipient.address),
-            )
-            .find(|address| {
-                address.kind.as_deref() == Some("operator")
-                    && address.host.as_deref() == Some("local")
-            })?;
         Some(Self::Group {
-            target: GroupReplyTarget {
-                source: thread.source.destination().into(),
-                operator_id: from.id.clone()?,
-                thread_id: thread.id.clone(),
-                message_id: message.message_id.clone(),
-            },
+            target: message.group_target_at(&thread.source, &thread.id)?,
             recipients: Vec::new(),
         })
     }

@@ -1,6 +1,9 @@
 //! Current thread participants, observed from the authenticated inbox.
 
-use super::{action_button, group, inbox, theme, Conversation, InboxOp, LocalGui, Request};
+use super::{
+    action_button, group, inbox, theme, Conversation, ConversationRequest, InboxOp, LocalGui,
+    Notice, Request,
+};
 use gpui::{div, prelude::*, px, rgb, Context, Window};
 use inbox::{GroupRecipient, InboxSource, RecipientRole, ThreadMember, ThreadRoster};
 
@@ -62,6 +65,11 @@ impl Participants {
             .as_ref()?
             .active_group_recipients(source.destination());
         (!recipients.is_empty()).then_some(recipients)
+    }
+
+    pub(super) fn removal_saved(&mut self) {
+        self.confirming = None;
+        self.refresh = true;
     }
 
     fn can_manage(&self) -> bool {
@@ -146,16 +154,51 @@ impl LocalGui {
             ),
             role: RecipientRole::To,
         };
-        self.conversation_action_at(
-            Request::Group(InboxOp::ThreadRemove {
-                message_id: message_id.to_owned(),
-                recipient,
-                revision: *revision,
+        let request = Request::Group(InboxOp::ThreadRemove {
+            message_id: message_id.to_owned(),
+            recipient,
+            revision: *revision,
+        });
+        let guarded = state
+            .roster
+            .roster
+            .as_ref()
+            .is_some_and(|roster| roster.guarded_membership)
+            && self
+                .conversation
+                .inbox
+                .as_ref()
+                .is_some_and(|inbox| inbox.supports_direct_reply());
+        if !guarded {
+            self.conversation_action_at(request, Some(source.clone()), window, cx);
+            return;
+        }
+        let target = state
+            .timeline
+            .group_reply_parent
+            .as_ref()
+            .zip(state.timeline.thread_id.as_deref())
+            .and_then(|(parent, thread_id)| parent.group_target_at(source, thread_id));
+        let result = match target {
+            Some(target) => request
+                .scoped(source.clone(), None)
+                .and_then(|request| request.guard_removal(target, member.pending)),
+            None => Err(inbox::Failure {
+                message: "Could not verify the current Inbox for removal.".into(),
+                uncertain: false,
             }),
-            Some(source.clone()),
-            window,
-            cx,
-        );
+        };
+        match result {
+            Ok(request) => {
+                self.dispatch_conversation(ConversationRequest::ScopedMail(request), window, cx)
+            }
+            Err(error) => {
+                if let Some(state) = self.conversation_state_mut() {
+                    state.notice = Some(Notice::Status(error.message));
+                    cx.notify();
+                }
+            }
+        }
     }
 }
 
