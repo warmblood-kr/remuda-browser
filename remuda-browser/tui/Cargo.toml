@@ -12,10 +12,10 @@ workspace-dist = ["remuda-workspace-policy/workspace-dist"]
 
 [dependencies]
 remuda-workspace-policy = { path = "../workspace-policy" }
-remuda = { package = "remuda-node", git = "https://github.com/warmblood-kr/remuda.git", rev = "6c6edf8432b5b6426d04b759bf01d34414b60a8f" }
-remuda-client-core = { git = "https://github.com/warmblood-kr/remuda.git", rev = "6c6edf8432b5b6426d04b759bf01d34414b60a8f" }
+remuda = { package = "remuda-node", git = "https://github.com/warmblood-kr/remuda.git", rev = "0ed07ebf5b0752fec7c4ba671819c72b90667a15" }
+remuda-client-core = { git = "https://github.com/warmblood-kr/remuda.git", rev = "0ed07ebf5b0752fec7c4ba671819c72b90667a15" }
 
-remuda-core = { git = "https://github.com/warmblood-kr/remuda.git", rev = "6c6edf8432b5b6426d04b759bf01d34414b60a8f" }
+remuda-core = { git = "https://github.com/warmblood-kr/remuda.git", rev = "0ed07ebf5b0752fec7c4ba671819c72b90667a15" }
 crossterm = "0.29.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -23,9 +23,9 @@ unicode-segmentation = "1"
 unicode-width = "0.2"
 libc = "0.2"
 getrandom = "=0.3.4"
-vt100 = { git = "https://github.com/warmblood-kr/remuda.git", rev = "6c6edf8432b5b6426d04b759bf01d34414b60a8f" }
+vt100 = { git = "https://github.com/warmblood-kr/remuda.git", rev = "0ed07ebf5b0752fec7c4ba671819c72b90667a15" }
 [dev-dependencies]
-remuda = { package = "remuda-node", git = "https://github.com/warmblood-kr/remuda.git", rev = "6c6edf8432b5b6426d04b759bf01d34414b60a8f", features = ["workspace-client-test-support"] }
+remuda = { package = "remuda-node", git = "https://github.com/warmblood-kr/remuda.git", rev = "0ed07ebf5b0752fec7c4ba671819c72b90667a15", features = ["workspace-client-test-support"] }
 interprocess = "2.4.4"
 portable-pty = "0.9.0"
 mlua = { version = "0.12.1", features = ["lua54", "vendored"] }
@@ -33,4 +33,4 @@ mlua = { version = "0.12.1", features = ["lua54", "vendored"] }
 [workspace]
 
 [patch.crates-io]
-portable-pty = { git = "https://github.com/warmblood-kr/remuda.git", rev = "6c6edf8432b5b6426d04b759bf01d34414b60a8f" }
+portable-pty = { git = "https://github.com/warmblood-kr/remuda.git", rev = "0ed07ebf5b0752fec7c4ba671819c72b90667a15" }
