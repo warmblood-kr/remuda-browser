@@ -122,6 +122,29 @@ for app in browser tui; do
   cp "$candidate/$asset" "$scope/fixture/browser/$asset"
   run app "$app" upgrade
   checkout "$app" "$candidate"
+  if [[ $app == browser && $target == aarch64-apple-darwin && ${GITHUB_REF_NAME:-} == verify/installed-workspace-once && ${GITHUB_EVENT_NAME:-} == workflow_dispatch ]]; then
+    swiftc "$script_dir/observe-workspace.swift" -o "$scope/probe"
+    installed="$scope/bin/.remuda-gui/builds/build-$build/remuda-gui"
+    echo "Observing installed workspace $build"
+    mkdir -p "$scope/home" "$scope/tmp"
+    HOME="$scope/home" TMPDIR="$scope/tmp/" XDG_RUNTIME_DIR="$scope/r" "$installed" >"$scope/gui.log" 2>&1 &
+    gui=$!
+    result=0
+    "$scope/probe" "$gui" || result=$?
+    if kill -0 "$gui" 2>/dev/null; then
+      kill "$gui" 2>/dev/null || true
+      wait "$gui" || true
+    else
+      rc=0
+      wait "$gui" || rc=$?
+      echo "workspace exit=$rc"
+      result=1
+    fi
+    for tag in 'no metal device' 'no supported metal' 'failed to create' 'failed to find' 'no gpu' 'Metal' 'GPU' 'panicked' 'cannot open the Remuda window' 'invalid workspace installation' 'display' 'shader' 'device'; do
+      if grep -qi "$tag" "$scope/gui.log"; then echo "diagnostic category=$tag"; fi
+    done
+    echo "workspace observation result=$result (zero means visible)"
+  fi
   mv "$scope/fixture/browser/$app-latest.json" "$scope/fixture/browser/$app-latest.offline"
   if run app "$app" upgrade >"$scope/$app-unavailable.log" 2>&1; then
     printf 'Expected unavailable Browser publisher to preserve the selected %s build.\n' "$app" >&2
