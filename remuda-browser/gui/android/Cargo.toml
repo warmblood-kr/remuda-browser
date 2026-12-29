@@ -24,4 +24,4 @@ serde_json = "1"
 zeroize = "1"
 
 [patch.crates-io]
-portable-pty = { git = "https://github.com/warmblood-kr/remuda.git", rev = "d256628dbaebf403136f85d40bb1e6b6cbe2c76f" }
+portable-pty = { git = "https://github.com/warmblood-kr/remuda.git", rev = "470ab5d1107c6533cdaeff5585e8241b3ec751b0" }

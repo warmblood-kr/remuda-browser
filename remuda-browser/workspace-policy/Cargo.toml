@@ -11,8 +11,8 @@ workspace-dist = []
 
 [dependencies]
 mlua = { version = "0.12.1", features = ["lua54", "vendored"] }
-remuda-client-core = { git = "https://github.com/warmblood-kr/remuda.git", rev = "d256628dbaebf403136f85d40bb1e6b6cbe2c76f" }
-remuda-core = { git = "https://github.com/warmblood-kr/remuda.git", rev = "d256628dbaebf403136f85d40bb1e6b6cbe2c76f" }
+remuda-client-core = { git = "https://github.com/warmblood-kr/remuda.git", rev = "470ab5d1107c6533cdaeff5585e8241b3ec751b0" }
+remuda-core = { git = "https://github.com/warmblood-kr/remuda.git", rev = "470ab5d1107c6533cdaeff5585e8241b3ec751b0" }
 
 [dev-dependencies]
 getrandom = "=0.3.4"
