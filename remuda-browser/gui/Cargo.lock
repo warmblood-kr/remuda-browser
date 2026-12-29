@@ -6448,7 +6448,7 @@ dependencies = [
 [[package]]
 name = "portable-pty"
 version = "0.9.0"
-source = "git+https://github.com/warmblood-kr/remuda.git?rev=2688b95c9c1371072011318d37625a8afb02f792#2688b95c9c1371072011318d37625a8afb02f792"
+source = "git+https://github.com/warmblood-kr/remuda.git?rev=083058a375eb99348880c1e9e0cd760c94fc4a79#083058a375eb99348880c1e9e0cd760c94fc4a79"
 dependencies = [
  "anyhow",
  "bitflags 1.3.2",
@@ -7110,6 +7110,8 @@ dependencies = [
  "remuda-client-core",
  "remuda-core",
  "remuda-node",
+ "remuda-tray",
+ "remuda-workspace-policy",
  "scraper",
  "security-framework",
  "serde",
@@ -7130,7 +7132,7 @@ dependencies = [
 [[package]]
 name = "remuda-client-core"
 version = "0.1.0"
-source = "git+https://github.com/warmblood-kr/remuda.git?rev=2688b95c9c1371072011318d37625a8afb02f792#2688b95c9c1371072011318d37625a8afb02f792"
+source = "git+https://github.com/warmblood-kr/remuda.git?rev=083058a375eb99348880c1e9e0cd760c94fc4a79#083058a375eb99348880c1e9e0cd760c94fc4a79"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
@@ -7149,7 +7151,7 @@ dependencies = [
 [[package]]
 name = "remuda-core"
 version = "0.1.0"
-source = "git+https://github.com/warmblood-kr/remuda.git?rev=2688b95c9c1371072011318d37625a8afb02f792#2688b95c9c1371072011318d37625a8afb02f792"
+source = "git+https://github.com/warmblood-kr/remuda.git?rev=083058a375eb99348880c1e9e0cd760c94fc4a79#083058a375eb99348880c1e9e0cd760c94fc4a79"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -7160,7 +7162,7 @@ dependencies = [
 [[package]]
 name = "remuda-node"
 version = "0.1.0"
-source = "git+https://github.com/warmblood-kr/remuda.git?rev=2688b95c9c1371072011318d37625a8afb02f792#2688b95c9c1371072011318d37625a8afb02f792"
+source = "git+https://github.com/warmblood-kr/remuda.git?rev=083058a375eb99348880c1e9e0cd760c94fc4a79#083058a375eb99348880c1e9e0cd760c94fc4a79"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
@@ -7203,6 +7205,28 @@ dependencies = [
  "vte",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "remuda-tray"
+version = "0.1.0"
+dependencies = [
+ "clipboard-win",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "remuda-node",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "remuda-workspace-policy"
+version = "0.1.0"
+dependencies = [
+ "mlua",
+ "remuda-client-core",
+ "remuda-core",
 ]
 
 [[package]]
@@ -9118,7 +9142,7 @@ dependencies = [
 [[package]]
 name = "vt100"
 version = "0.16.2"
-source = "git+https://github.com/warmblood-kr/remuda.git?rev=2688b95c9c1371072011318d37625a8afb02f792#2688b95c9c1371072011318d37625a8afb02f792"
+source = "git+https://github.com/warmblood-kr/remuda.git?rev=083058a375eb99348880c1e9e0cd760c94fc4a79#083058a375eb99348880c1e9e0cd760c94fc4a79"
 dependencies = [
  "itoa",
  "unicode-width 0.2.2",

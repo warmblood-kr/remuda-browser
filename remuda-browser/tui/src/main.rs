@@ -1,10 +1,22 @@
 //! Independently invocable Browser terminal view.
 
-use remuda::workspace::tui::entry;
+mod terminal;
+#[cfg(test)]
+mod test_support;
+#[cfg(test)]
+mod tui_contract_tests;
+mod workspace;
+
+pub use remuda::{
+    agent, cluster, connection, daemon, distribution, document, drive, platform, script, session,
+};
 use std::{ffi::OsString, io::IsTerminal, path::Path, process::ExitCode};
+use workspace::tui::entry;
 
 fn main() -> ExitCode {
-    if let Err(error) = remuda::workspace::presentation_policy::check_workspace_installation() {
+    if let Err(error) =
+        remuda_workspace_policy::check_workspace_installation(remuda::distribution::BUILD_VERSION)
+    {
         eprintln!("remuda: invalid workspace installation: {error}");
         std::process::exit(1);
     }

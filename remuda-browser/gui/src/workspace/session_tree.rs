@@ -798,7 +798,7 @@ impl LocalGui {
     }
 
     fn keep_node_sidebar(&self) -> bool {
-        remuda::workspace::presentation_policy::Navigation::Node {
+        remuda_workspace_policy::Navigation::Node {
             remote: matches!(self.focused_row, TreeRow::Node(Some(_))),
         }
         .choose()

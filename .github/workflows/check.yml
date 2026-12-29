@@ -53,6 +53,13 @@ jobs:
           session_inbox_menu_reads_another_session_and_back_keeps_the_terminal_draft
           drive_and_bus_open_the_same_reader_across_layouts
           line_input::tests
+      - name: Test the Browser-owned TUI with its pinned Node
+        shell: bash
+        run: bash scripts/check-tui-view.sh
+      - name: Test Browser-owned Lua presentation policy
+        run: cargo test --locked --manifest-path remuda-browser/workspace-policy/Cargo.toml
+      - name: Verify native Tray menu and component discovery
+        run: cargo test --locked --manifest-path remuda-browser/tray/Cargo.toml --target-dir remuda-browser/gui/target --lib
       - name: Verify standalone launchers
         shell: bash
         run: |

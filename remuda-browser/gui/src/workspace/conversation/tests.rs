@@ -32,8 +32,12 @@ impl Inbox for Fixture {
             }
             InboxOp::ReplyEvents { .. } => json!({ "events": [], "after_seq": 0 }),
             InboxOp::Reply { .. } => return Ok(Response::Uncertain),
+            InboxOp::ButlerTaskResult { .. } => panic!("unexpected tunnel result lookup"),
             InboxOp::ScheduledMail { .. } => panic!("unexpected schedule request"),
             InboxOp::SessionInbox { .. } => panic!("unexpected session inbox request"),
+            InboxOp::DirectReply { .. } | InboxOp::GuardedGroupReply { .. } | InboxOp::ScopedForward { .. } => {
+                panic!("unexpected guarded inbox request")
+            }
             InboxOp::ThreadRoster { .. }
             | InboxOp::ThreadSend { .. }
             | InboxOp::ThreadAdmit { .. }
@@ -148,7 +152,7 @@ fn session_open_policy_routes_sidebar_click_and_enter(cx: &mut TestAppContext) {
             message: json!({}),
         });
         gui.session_open_policy =
-            remuda::workspace::presentation_policy::Policy::new(Some(policy.clone()));
+            remuda_workspace_policy::Policy::new(Some(policy.clone()));
         gui
     });
     cx.simulate_resize(gpui::size(px(1100.), px(620.)));
@@ -202,7 +206,7 @@ fn session_open_policy_routes_sidebar_click_and_enter(cx: &mut TestAppContext) {
     .unwrap();
     view.update_in(cx, |gui, window, cx| {
         gui.alert_policy =
-            remuda::workspace::presentation_policy::Policy::new(Some(policy.clone()));
+            remuda_workspace_policy::Policy::new(Some(policy.clone()));
         gui.select_conversation(false, window, cx);
         assert!(gui.open_session_alert(None, "agent", "test-instance", window, cx));
         assert!(gui.showing_conversation(window));
@@ -777,7 +781,7 @@ fn notification_controller_waits_then_focuses_only_an_empty_draft(cx: &mut TestA
     // An earlier prompt cannot navigate after a later activation supersedes it.
     view.update_in(cx, |gui, window, cx| {
         gui.conversation.reply_policy =
-            remuda::workspace::presentation_policy::Policy::new(Some(file.clone()));
+            remuda_workspace_policy::Policy::new(Some(file.clone()));
         gui.open_notified_reply("inquiry".into(), "older".into(), source.clone(), window, cx);
         gui.conversation.activation += 1;
     });
@@ -787,7 +791,7 @@ fn notification_controller_waits_then_focuses_only_an_empty_draft(cx: &mut TestA
     for answer in ["Cancel", "Open"] {
         view.update_in(cx, |gui, window, cx| {
             gui.conversation.reply_policy =
-                remuda::workspace::presentation_policy::Policy::new(Some(file.clone()));
+                remuda_workspace_policy::Policy::new(Some(file.clone()));
             gui.open_notified_reply("inquiry".into(), "older".into(), source.clone(), window, cx);
         });
         cx.run_until_parked();
@@ -908,7 +912,7 @@ fn notification_session_policy_reuses_only_the_exact_open_thread(cx: &mut TestAp
         );
         gui.conversation = WorkspaceConversation::with_inbox(inbox);
         gui.conversation.reply_policy =
-            remuda::workspace::presentation_policy::Policy::new(Some(policy.clone()));
+            remuda_workspace_policy::Policy::new(Some(policy.clone()));
         gui
     });
     view.update_in(cx, |gui, window, cx| {
@@ -1030,7 +1034,7 @@ fn exercise_review(cx: &mut TestAppContext, case: ReviewCase) {
         ReviewCase::FocusDocument | ReviewCase::CancelPending | ReviewCase::Compact
     );
     let review_policy = || {
-        use remuda::workspace::presentation_policy::Policy;
+        use remuda_workspace_policy::Policy;
         if bundled {
             Policy::bundled()
         } else {
@@ -1877,6 +1881,106 @@ fn archive_can_forward_to_a_current_session_without_selecting_its_terminal(
         InboxOp::Forward { message_id, recipients, text: None } if message_id == "archived"
             && recipients.len() == 1 && recipients[0].session == "butler"
             && recipients[0].instance_id == "current-butler")));
+}
+
+#[gpui::test]
+fn forward_checks_the_saved_copy_at_the_same_source_after_response_loss(cx: &mut TestAppContext) {
+    use inbox::WorkspaceInboxOp;
+    use remuda_core::workspace::inbox::ForwardAction;
+
+    type Calls = Arc<Mutex<Vec<WorkspaceInboxOp>>>;
+    struct ForwardInbox(Fixture, Calls);
+
+    impl Inbox for ForwardInbox {
+        fn supports(&self, selection: &Selection) -> bool {
+            self.0.supports(selection)
+        }
+
+        fn request(&self, op: InboxOp) -> io::Result<Response> {
+            assert!(!matches!(op, InboxOp::Forward { .. }), "Forward fell back after submission");
+            self.0.request(op)
+        }
+
+        fn workspace_inbox(&self, op: &WorkspaceInboxOp) -> io::Result<Response> {
+            let WorkspaceInboxOp::Scoped {
+                operation: InboxOp::ScopedForward { action, .. }, ..
+            } = op else {
+                return Err(io::ErrorKind::Unsupported.into());
+            };
+            self.1.lock().unwrap().push(op.clone());
+            let value = match action {
+                ForwardAction::Prepare => json!({"forward":"ready", "operator_id":"operator-a"}),
+                ForwardAction::Submit { .. } => return Ok(Response::Uncertain),
+                ForwardAction::Confirm { .. } => json!({"forward":"committed", "message_id":"new-forward", "delivery":"queued"}),
+            };
+            Ok(Response::Value(json!({"status":"ok", "value":value}).to_string()))
+        }
+    }
+
+    let calls = Calls::default();
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut gui = LocalGui::new();
+        gui.catalog_state.sessions.replace(["alpha", "beta"].into_iter().map(|name| Session {
+            name: name.into(),
+            instance_id: Some(format!("{name}-instance")),
+            alive: true,
+            unavailable: false,
+            mouse_tracking: false,
+            decoration: None,
+            leader: None,
+            remote_leader: None,
+            recovery_id: None,
+        }).collect());
+        gui.conversation = WorkspaceConversation::with_inbox(ForwardInbox(Fixture {
+            requests: Default::default(),
+            message: json!({
+                "message_id": "archived", "thread_id": "archived",
+                "from": {"alias":"original-author", "kind":"agent"},
+                "subject":"Example", "created_at":"2026-12-02T20:00:42+09:00",
+                "text":"Original", "is_read":true,
+            }),
+        }, Arc::clone(&calls)));
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(700.)));
+    click(cx, "local-threads-tab");
+    click(cx, "mailbox-archive");
+    wait_for(&view, cx, |gui| state(gui).timeline.page.is_some());
+    click(cx, "conversation-open-archived");
+    wait_for(&view, cx, |gui| state(gui).timeline.opened.is_some());
+    view.update_in(cx, |gui, window, cx| {
+        gui.start_group(group::Kind::Forward("archived".into(),
+            Some(InboxSource::local("exact-source".into()))), window, cx);
+    });
+    wait_for_layout(&view, cx, "group-recipient-0-To");
+    click(cx, "group-recipient-0-To");
+    click(cx, "group-recipient-1-CC");
+    set_draft(&view, cx, "Forward note");
+    click(cx, "conversation-send");
+    wait_for_layout(&view, cx, "conversation-retry-send");
+    assert!(view.read_with(cx, |gui, _| state(gui).pending_write.as_ref().unwrap().uses_forward_confirmation()));
+    click(cx, "conversation-retry-send");
+    wait_for(&view, cx, |gui| {
+        state(gui).notice.as_ref().map(Notice::text) == Some("Message queued for delivery")
+    });
+    let calls = calls.lock().unwrap();
+    let envelopes = calls.iter().map(|op| serde_json::to_value(op).unwrap()).collect::<Vec<_>>();
+    assert_eq!(envelopes.len(), 3);
+    assert!(envelopes.iter().all(|op| op["source"] == "exact-source"
+        && op["operation"]["target"]["message_id"] == "archived"));
+    assert_eq!(envelopes[0]["operation"]["action"]["mode"], "prepare");
+    assert!(envelopes[1]["request_id"].is_string());
+    assert_eq!(envelopes[1]["request_id"], envelopes[2]["request_id"]);
+    assert_eq!(envelopes[1]["operation"]["action"]["mode"], "submit");
+    assert_eq!(envelopes[2]["operation"]["action"]["mode"], "confirm");
+    let intent = &envelopes[1]["operation"]["action"]["intent"];
+    assert_eq!(intent, &envelopes[2]["operation"]["action"]["intent"]);
+    assert_eq!(*intent, json!({
+        "operator_id":"operator-a", "text":"Forward note", "recipients":[
+            {"session":"alpha","instance_id":"alpha-instance","role":"to"},
+            {"session":"beta","instance_id":"beta-instance","role":"cc"}
+        ]
+    }));
 }
 
 #[gpui::test]
