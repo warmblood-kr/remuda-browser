@@ -58,6 +58,8 @@ jobs:
         run: bash scripts/check-tui-view.sh
       - name: Test Browser-owned Lua presentation policy
         run: cargo test --locked --manifest-path remuda-browser/workspace-policy/Cargo.toml
+      - name: Verify native Tray menu and component discovery
+        run: cargo test --locked --manifest-path remuda-browser/tray/Cargo.toml --target-dir remuda-browser/gui/target --lib
       - name: Verify standalone launchers
         shell: bash
         run: |
