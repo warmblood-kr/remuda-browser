@@ -53,6 +53,21 @@ if [[ -n $suffix ]]; then
   export XDG_CACHE_HOME=$(cygpath -w "$scope/cache")
   export REMUDA_MIGRATION_FIXTURE=$(cygpath -w "$scope/fixture")
 fi
+# Keep toolchain work outside the existing 120-second migration session.
+if [[ $target == aarch64-apple-darwin && ${GITHUB_REF_NAME:-} == verify/installed-workspace-once && ${GITHUB_EVENT_NAME:-} == workflow_dispatch ]]; then
+    swiftc "$script_dir/task-window.swift" -o "$scope/task-window"
+    checkout_public() {
+      local path="$scope/$1"
+      git init -q "$path"
+      git -C "$path" fetch -q --depth=1 "https://github.com/warmblood-kr/$1.git" "$2"
+      git -C "$path" checkout -q --detach FETCH_HEAD
+      [[ $(git -C "$path" rev-parse HEAD) == "$2" ]]
+    }
+    checkout_public remuda 083058a375eb99348880c1e9e0cd760c94fc4a79
+    checkout_public remuda-butler 983af85c693286402fef10be2387d4717a7e16cd
+    cargo build --quiet --locked --manifest-path "$scope/remuda/Cargo.toml" -p remuda-node \
+      --bin remuda --bin remuda-daemon --bin remuda-session-host
+fi
 export PATH="$scope/bin:$PATH"
 mkdir "$scope/fixture/legacy"
 cp "$previous/"* "$scope/fixture/legacy/"
@@ -125,20 +140,8 @@ for app in browser tui; do
   if [[ $app == browser && $target == aarch64-apple-darwin && ${GITHUB_REF_NAME:-} == verify/installed-workspace-once && ${GITHUB_EVENT_NAME:-} == workflow_dispatch ]]; then
     installed="$scope/bin/.remuda-gui/builds/build-$build/remuda-gui"
     echo "Task return on installed workspace $build"
-    swiftc "$script_dir/task-window.swift" -o "$scope/task-window"
-    checkout_public() {
-      local path="$scope/$1"
-      git init -q "$path"
-      git -C "$path" fetch -q --depth=1 "https://github.com/warmblood-kr/$1.git" "$2"
-      git -C "$path" checkout -q --detach FETCH_HEAD
-      [[ $(git -C "$path" rev-parse HEAD) == "$2" ]]
-    }
     (
     export PATH="${PATH#*:}"
-    checkout_public remuda 083058a375eb99348880c1e9e0cd760c94fc4a79
-    checkout_public remuda-butler 983af85c693286402fef10be2387d4717a7e16cd
-    cargo build --quiet --locked --manifest-path "$scope/remuda/Cargo.toml" -p remuda-node \
-      --bin remuda --bin remuda-daemon --bin remuda-session-host
     REMUDA_BIN="$scope/remuda/target/debug/remuda" bash "$script_dir/task-return.sh" \
       "$scope/remuda-butler" "$installed" "$scope/task-window"
     )
