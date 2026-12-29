@@ -465,7 +465,7 @@ dependencies = [
 [[package]]
 name = "remuda-client-core"
 version = "0.1.0"
-source = "git+https://github.com/warmblood-kr/remuda.git?rev=d256628dbaebf403136f85d40bb1e6b6cbe2c76f#d256628dbaebf403136f85d40bb1e6b6cbe2c76f"
+source = "git+https://github.com/warmblood-kr/remuda.git?rev=d91711ac8759cf8ea8e5a08df29e69a0d498b600#d91711ac8759cf8ea8e5a08df29e69a0d498b600"
 dependencies = [
  "base64",
  "getrandom",
@@ -484,7 +484,7 @@ dependencies = [
 [[package]]
 name = "remuda-core"
 version = "0.1.0"
-source = "git+https://github.com/warmblood-kr/remuda.git?rev=d256628dbaebf403136f85d40bb1e6b6cbe2c76f#d256628dbaebf403136f85d40bb1e6b6cbe2c76f"
+source = "git+https://github.com/warmblood-kr/remuda.git?rev=d91711ac8759cf8ea8e5a08df29e69a0d498b600#d91711ac8759cf8ea8e5a08df29e69a0d498b600"
 dependencies = [
  "base64",
  "serde",

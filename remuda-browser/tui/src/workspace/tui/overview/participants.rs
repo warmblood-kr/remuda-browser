@@ -2,14 +2,18 @@
 
 use super::{plain_row, source_label, ThreadTarget};
 use remuda_client_core::inbox::{Failure, Inbox, Reply, Request, ThreadRoster};
-use remuda_core::workspace::inbox::{GroupRecipient, InboxOp, RecipientRole};
-use std::sync::{mpsc, Arc};
+use remuda_core::workspace::inbox::{GroupRecipient, InboxOp};
+use std::{
+    collections::BTreeSet,
+    sync::{mpsc, Arc},
+};
 
 pub(super) struct Participants {
     answer: mpsc::Receiver<Result<ThreadRoster, Failure>>,
     roster: Option<Result<ThreadRoster, Failure>>,
     offset: usize,
     selected: Option<usize>,
+    marked: BTreeSet<usize>,
 }
 
 impl Participants {
@@ -35,6 +39,7 @@ impl Participants {
             roster: None,
             offset: 0,
             selected,
+            marked: BTreeSet::new(),
         }
     }
 
@@ -48,27 +53,42 @@ impl Participants {
         *position = position.saturating_add(1);
     }
 
-    pub(super) fn reply_recipient(&self, origin: &str) -> Option<GroupRecipient> {
-        let member = self
+    fn recipient(&self, index: usize, origin: &str) -> Option<GroupRecipient> {
+        let mut recipient = self
             .roster
             .as_ref()?
             .as_ref()
             .ok()?
-            .members
-            .get(self.selected?)?;
-        if member.pending {
-            return None;
+            .reply_recipient_at(index, origin)?;
+        if recipient.node.as_deref() == Some(origin) {
+            recipient.node = None;
         }
-        Some(GroupRecipient {
-            session: member.session.clone(),
-            instance_id: member.instance_id.clone()?,
-            node: member
-                .node
-                .as_ref()
-                .filter(|node| node.as_str() != origin)
-                .cloned(),
-            role: RecipientRole::To,
-        })
+        Some(recipient)
+    }
+
+    pub(super) fn toggle_recipient(&mut self, origin: &str) {
+        if let Some(index) = self
+            .selected
+            .filter(|index| self.recipient(*index, origin).is_some())
+        {
+            if !self.marked.remove(&index) {
+                self.marked.insert(index);
+            }
+        }
+    }
+
+    pub(super) fn reply_recipients(&self, origin: &str) -> Vec<GroupRecipient> {
+        if self.marked.is_empty() {
+            return self
+                .selected
+                .and_then(|index| self.recipient(index, origin))
+                .into_iter()
+                .collect();
+        }
+        self.marked
+            .iter()
+            .filter_map(|index| self.recipient(*index, origin))
+            .collect()
     }
 
     pub(super) fn frame(&mut self, origin: &str, width: usize, height: usize) -> String {
@@ -101,7 +121,12 @@ impl Participants {
                     } else {
                         ""
                     };
-                    format!("{cursor}{} · {node}{status}", member.session)
+                    let mark = if self.marked.contains(&index) {
+                        "✓ "
+                    } else {
+                        ""
+                    };
+                    format!("{cursor}{mark}{} · {node}{status}", member.session)
                 })
                 .collect(),
         };
@@ -114,16 +139,16 @@ impl Participants {
             }
         }
         self.offset = self.offset.min(rows.len().saturating_sub(room));
-        let footer = if self.reply_recipient(origin).is_some() {
-            "Enter reply to participant · Esc thread"
-        } else {
-            "↑↓ scroll · Esc thread"
+        let footer = match self.reply_recipients(origin).len() {
+            0 => "↑↓ scroll · Esc thread".into(),
+            1 => "Enter reply to participant · Space select · Esc thread".into(),
+            count => format!("Enter reply to {count} participants · Space toggle · Esc thread"),
         };
         let title = format!("Participants · {}", source_label(origin));
         let body = [title]
             .into_iter()
             .chain(rows.into_iter().skip(self.offset).take(room))
-            .chain([footer.into()])
+            .chain([footer])
             .take(height)
             .map(|line| plain_row(&line, width))
             .collect::<Vec<_>>()

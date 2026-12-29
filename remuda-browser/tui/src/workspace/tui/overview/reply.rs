@@ -10,8 +10,8 @@ use remuda_client_core::inbox::{new_request_id, WorkspaceInboxOp};
 use remuda_core::{
     protocol::Response,
     workspace::inbox::{
-        DirectReplyAction, DirectReplyTarget, GroupRecipient, GroupReplyAction, GroupReplyTarget,
-        InboxOp,
+        DirectReplyAction, DirectReplyTarget, GroupRecipient, GroupReplyAction,
+        GroupReplySubsetIntent, GroupReplyTarget, InboxOp,
     },
 };
 use serde::Deserialize;
@@ -25,7 +25,7 @@ pub(super) enum Parent {
     },
     Group {
         target: GroupReplyTarget,
-        recipient: Option<GroupRecipient>,
+        recipients: Vec<GroupRecipient>,
     },
 }
 
@@ -80,7 +80,7 @@ impl Parent {
                 thread_id: thread.id.clone(),
                 message_id: message.message_id.clone(),
             },
-            recipient: None,
+            recipients: Vec::new(),
         })
     }
 
@@ -92,58 +92,70 @@ impl Parent {
         source == thread.source.destination() && id == &thread.id
     }
 
-    pub(super) fn addressed_to(self, recipient: GroupRecipient) -> Option<Self> {
+    pub(super) fn addressed_to(self, recipients: Vec<GroupRecipient>) -> Option<Self> {
         let Self::Group { target, .. } = self else {
             return None;
         };
-        Some(Self::Group {
-            target,
-            recipient: Some(recipient),
-        })
+        (!recipients.is_empty()).then_some(Self::Group { target, recipients })
     }
 
-    fn selected(&self) -> bool {
-        matches!(
-            self,
-            Self::Group {
-                recipient: Some(_),
-                ..
-            }
-        )
+    fn selected_count(&self) -> usize {
+        match self {
+            Self::Group { recipients, .. } => recipients.len(),
+            Self::Direct { .. } => 0,
+        }
     }
 
     fn operation(self, action: DirectReplyAction, audience: Option<String>) -> Option<InboxOp> {
         Some(match self {
             Self::Direct { target, .. } => InboxOp::DirectReply { target, action },
-            Self::Group { target, recipient } => InboxOp::GuardedGroupReply {
+            Self::Group { target, recipients } => InboxOp::GuardedGroupReply {
                 target,
-                action: match (action, recipient) {
-                    (DirectReplyAction::Prepare, None) => GroupReplyAction::Prepare,
-                    (DirectReplyAction::Submit { text }, None) => GroupReplyAction::Submit {
+                action: match (action, recipients.as_slice()) {
+                    (DirectReplyAction::Prepare, []) => GroupReplyAction::Prepare,
+                    (DirectReplyAction::Submit { text }, []) => GroupReplyAction::Submit {
                         text,
                         audience: audience?,
                     },
-                    (DirectReplyAction::Confirm { text }, None) => GroupReplyAction::Confirm {
+                    (DirectReplyAction::Confirm { text }, []) => GroupReplyAction::Confirm {
                         text,
                         audience: audience?,
                     },
-                    (DirectReplyAction::Prepare, Some(recipient)) => {
-                        GroupReplyAction::PrepareSelected { recipient }
+                    (DirectReplyAction::Prepare, [recipient]) => {
+                        GroupReplyAction::PrepareSelected {
+                            recipient: recipient.clone(),
+                        }
                     }
-                    (DirectReplyAction::Submit { text }, Some(recipient)) => {
+                    (DirectReplyAction::Submit { text }, [recipient]) => {
                         GroupReplyAction::SubmitSelected {
-                            recipient,
+                            recipient: recipient.clone(),
                             text,
                             audience: audience?,
                         }
                     }
-                    (DirectReplyAction::Confirm { text }, Some(recipient)) => {
+                    (DirectReplyAction::Confirm { text }, [recipient]) => {
                         GroupReplyAction::ConfirmSelected {
-                            recipient,
+                            recipient: recipient.clone(),
                             text,
                             audience: audience?,
                         }
                     }
+                    (action, _) => GroupReplyAction::SelectedSubset {
+                        recipients,
+                        intent: match action {
+                            DirectReplyAction::Prepare => GroupReplySubsetIntent::Prepare,
+                            DirectReplyAction::Submit { text } => GroupReplySubsetIntent::Submit {
+                                text,
+                                audience: audience?,
+                            },
+                            DirectReplyAction::Confirm { text } => {
+                                GroupReplySubsetIntent::Confirm {
+                                    text,
+                                    audience: audience?,
+                                }
+                            }
+                        },
+                    },
                 },
             },
         })
@@ -275,16 +287,12 @@ impl Reply {
         let submitting = job.submitting;
         self.job = None;
         let group = matches!(self.parent, Parent::Group { .. });
-        let selected = self.parent.selected();
+        let selected = self.parent.selected_count();
         let (status, message_id, audience) = reply.map_or((None, None, None), |reply| {
             let status = match &self.parent {
                 Parent::Direct { .. } => reply.direct,
-                Parent::Group {
-                    recipient: None, ..
-                } => reply.group,
-                Parent::Group {
-                    recipient: Some(_), ..
-                } => reply.selected_group,
+                Parent::Group { recipients, .. } if recipients.is_empty() => reply.group,
+                Parent::Group { .. } => reply.selected_group,
             };
             (status, reply.message_id, reply.audience)
         });
@@ -292,7 +300,7 @@ impl Reply {
             (State::Preparing(draft), Some(Status::Ready)) if group => {
                 self.audience = audience
                     .and_then(Audience::decode)
-                    .filter(|audience| !selected || audience.labels.len() == 1);
+                    .filter(|audience| selected == 0 || audience.labels.len() == selected);
                 self.state = if self.audience.is_some() {
                     State::Review {
                         draft: draft.clone(),
@@ -438,10 +446,10 @@ impl Reply {
                 } else {
                     "recipients"
                 };
-                let title = if self.parent.selected() {
-                    "Reply to selected participant".into()
-                } else {
-                    format!("Reply All to {count} {noun}")
+                let title = match self.parent.selected_count() {
+                    0 => format!("Reply All to {count} {noun}"),
+                    1 => "Reply to selected participant".into(),
+                    _ => format!("Reply to {count} selected participants"),
                 };
                 let mut lines = vec![title];
                 lines.extend(rows.into_iter().skip(*offset).take(room));
@@ -463,9 +471,9 @@ impl Reply {
             }
             State::ReadOnly(draft) => {
                 let reason = match &self.parent {
-                    Parent::Group {
-                        recipient: Some(_), ..
-                    } => "Selected participant reply unavailable · read only",
+                    Parent::Group { recipients, .. } if !recipients.is_empty() => {
+                        "Selected participant reply unavailable · read only"
+                    }
                     Parent::Group { target, .. }
                         if target.source
                             == remuda_core::workspace::cluster_inbox::STANDALONE_INBOX =>
@@ -480,11 +488,11 @@ impl Reply {
             State::Draft(input) => {
                 let target = match &self.parent {
                     Parent::Direct { alias, .. } => format!("Reply to {alias}"),
-                    Parent::Group {
-                        recipient: Some(recipient),
-                        ..
-                    } => format!("Reply to {}", recipient.session),
-                    Parent::Group { .. } => "Reply All to reviewed recipients".into(),
+                    Parent::Group { recipients, .. } => match recipients.as_slice() {
+                        [] => "Reply All to reviewed recipients".into(),
+                        [recipient] => format!("Reply to {}", recipient.session),
+                        _ => format!("Reply to {} selected participants", recipients.len()),
+                    },
                 };
                 let mut lines = vec![format!("{target} · Enter sends · Esc cancels")];
                 lines.extend(input.display_lines("> ", width, 3));
