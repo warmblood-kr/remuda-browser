@@ -413,7 +413,7 @@ impl Conversation {
                 }
                 .into();
             }
-            Ok(Reply::ThreadRoster(_)) => {}
+            Ok(Reply::ThreadRoster(_) | Reply::ParticipantRemoved) => {}
             Err(failure) => {
                 self.unconfirmed |= failure.uncertain;
                 self.notice = failure.message;
