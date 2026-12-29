@@ -609,6 +609,7 @@ impl WorkspaceConversation {
                 ConversationRequest::ScopedMail(mut request) => {
                     let result = request
                         .submit_gui_removal(&*inbox)
+                        .or_else(|| request.submit_explicit_reply(&*inbox))
                         .unwrap_or_else(|| request.submit_forward(&*inbox, true));
                     ConversationReply::Mail(
                         request.request().clone(),
@@ -2564,11 +2565,17 @@ impl LocalGui {
                 .clone()
                 .filter(|_| !overview && !self.conversation.archive_visible && !new_topic)
         };
+        let explicit_reply = self.explicit_reply_target(&request, source.as_ref(), cx);
         let request = match source {
             Some(source) if request.starts_thread() => {
                 ConversationRequest::NewThread(request, source)
             }
-            Some(source) => match request.scoped(source, target.as_ref()) {
+            Some(source) => match request.scoped(source, target.as_ref()).and_then(|request| {
+                match explicit_reply {
+                    Some(target) => request.guard_explicit_reply(target),
+                    None => Ok(request),
+                }
+            }) {
                 Ok(request) => ConversationRequest::ScopedMail(request),
                 Err(error) => {
                     if let Some(state) = self.conversation_state_mut() {
@@ -2589,6 +2596,35 @@ impl LocalGui {
         } else {
             self.dispatch_conversation(request, window, cx);
         }
+    }
+
+    fn explicit_reply_target(
+        &self,
+        request: &Request,
+        source: Option<&InboxSource>,
+        cx: &App,
+    ) -> Option<remuda_core::workspace::inbox::GroupReplyTarget> {
+        let Request::Group(InboxOp::ThreadSend { message_id, .. }) = request else {
+            return None;
+        };
+        if !self.conversation.inbox.as_ref()?.supports_direct_reply() {
+            return None;
+        }
+        let source = source?;
+        let state = self.conversation_state()?;
+        let thread = state.timeline.thread_id.as_deref()?;
+        let parent = state
+            .reply_context(cx)
+            .map(|(parent, _)| parent)
+            .filter(|parent| parent.message_id == *message_id)
+            .or_else(|| {
+                state
+                    .timeline
+                    .group_reply_parent
+                    .as_ref()
+                    .filter(|parent| parent.message_id == *message_id)
+            })?;
+        parent.group_target_at(source, thread)
     }
 
     fn dispatch_conversation(
@@ -3075,6 +3111,8 @@ impl LocalGui {
                         let pending = pending.clone();
                         let label = if pending.uses_removal_confirmation() {
                             "Check removal status"
+                        } else if pending.uses_explicit_reply_confirmation() {
+                            "Check delivery status"
                         } else if pending.uses_forward_confirmation() {
                             "Check Forward status"
                         } else {
