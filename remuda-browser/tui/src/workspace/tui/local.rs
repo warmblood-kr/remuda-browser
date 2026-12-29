@@ -3254,7 +3254,7 @@ impl Ui {
         if !self.catalog_writes_allowed() {
             return Vec::new();
         }
-        super::overview::forward::local_candidates(self.sessions.rows(), None).collect()
+        super::overview::compose::local_candidates(self.sessions.rows(), None).collect()
     }
 
     fn catalog_writes_allowed(&self) -> bool {

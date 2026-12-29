@@ -1,14 +1,14 @@
 //! Chat over the connected daemon's shared Inbox History.
 
-pub(super) mod forward;
+pub(super) mod compose;
 mod participants;
 mod reply;
 
 use super::conversation::{plain_lines, plain_row};
 use crate::cluster::membership::addressing::node_label;
 use crate::terminal::keybindings::Snapshot;
+use compose::Compose;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind};
-use forward::Forward;
 use participants::Participants;
 use remuda_client_core::inbox::{
     group_reply_parent, topics, Coverage, Failure, HistoryCursor, HistoryDirection, Inbox,
@@ -32,7 +32,8 @@ pub(super) struct Overview {
     thread: Option<Thread>,
     thread_job: Option<ThreadJob>,
     reply: Option<ReplyDraft>,
-    forward: Option<Forward>,
+    chat: Option<Compose>,
+    forward: Option<Compose>,
 }
 
 struct Job {
@@ -96,6 +97,7 @@ impl Overview {
             thread: None,
             thread_job: None,
             reply: None,
+            chat: None,
             forward: None,
         }
     }
@@ -289,42 +291,61 @@ impl Overview {
         }
     }
 
-    fn forward_event(
+    fn compose_event(
         &mut self,
         event: &Event,
         keymap: &Snapshot,
         candidates: impl FnOnce() -> Vec<Selection>,
     ) -> bool {
-        let (Some(thread), Some(inbox)) = (&self.thread, &self.inbox) else {
+        let Some(inbox) = &self.inbox else {
             return false;
         };
-        if let Some(forward) = self
-            .forward
+        let target = self.thread.as_ref().map(|thread| &thread.target);
+        let slot = if target.is_some() {
+            &mut self.forward
+        } else {
+            &mut self.chat
+        };
+        if let Some(compose) = slot
             .as_mut()
-            .filter(|forward| forward.visible() && forward.applies(&thread.target))
+            .filter(|form| form.visible() && form.applies(target))
         {
-            if forward.event(event, inbox, keymap, candidates) {
-                self.forward = None;
+            if compose.event(event, inbox, keymap, candidates) {
+                let saved_chat = compose.saved_chat();
+                *slot = None;
+                if saved_chat {
+                    self.view = Some(View::recent());
+                }
             }
             return true;
         }
-        let open = matches!(event, Event::Key(key) if key.kind == KeyEventKind::Press
-            && key.modifiers.is_empty() && key.code == KeyCode::Char('f'));
-        if !open
+        let Event::Key(key) = event else { return false };
+        if key.kind != KeyEventKind::Press
+            || !key.modifiers.is_empty()
             || !inbox.supports_direct_reply()
-            || self.thread_job.is_some()
-            || thread.participants.is_some()
-            || self
-                .reply
-                .as_ref()
-                .is_some_and(|reply| reply.applies(&thread.target))
         {
             return false;
         }
-        match &mut self.forward {
-            Some(forward) if forward.applies(&thread.target) => forward.show(),
-            Some(forward) if forward.in_flight() => return false,
-            slot => *slot = Forward::new(thread, candidates()),
+        match (key.code, &self.thread) {
+            (KeyCode::Char('n'), None) => {}
+            (KeyCode::Char('f'), Some(thread))
+                if self.thread_job.is_none()
+                    && thread.participants.is_none()
+                    && self
+                        .reply
+                        .as_ref()
+                        .is_none_or(|reply| !reply.applies(&thread.target)) => {}
+            _ => return false,
+        }
+        match slot {
+            Some(form) if form.applies(target) => form.show(),
+            Some(form) if form.in_flight() => return false,
+            slot => {
+                *slot = match &self.thread {
+                    Some(thread) => Compose::forwarding(thread, candidates()),
+                    None => Some(Compose::chat(candidates())),
+                }
+            }
         }
         true
     }
@@ -337,7 +358,7 @@ impl Overview {
         candidates: impl FnOnce() -> Vec<Selection>,
     ) -> bool {
         if self.active() {
-            if !self.forward_event(event, keymap, candidates) {
+            if !self.compose_event(event, keymap, candidates) {
                 self.event(event, keymap);
             }
         } else if matches!(event, Event::Key(key) if shortcut(*key)) && can_open() {
@@ -368,8 +389,8 @@ impl Overview {
     }
 
     fn poll(&mut self) {
-        if let Some(forward) = &mut self.forward {
-            forward.poll();
+        for compose in self.chat.iter_mut().chain(self.forward.iter_mut()) {
+            compose.poll();
         }
         if let Some(reply) = &mut self.reply {
             reply.poll();
@@ -442,14 +463,16 @@ impl Overview {
 
     pub(super) fn frame(&mut self, cols: u16, rows: u16) -> Option<String> {
         self.poll();
+        let target = self.thread.as_ref().map(|thread| &thread.target);
+        let form = if target.is_some() {
+            self.forward.as_ref()
+        } else {
+            self.chat.as_ref()
+        };
+        if let Some(form) = form.filter(|form| form.visible() && form.applies(target)) {
+            return Some(form.frame(cols, rows));
+        }
         if let Some(thread) = &mut self.thread {
-            if let Some(forward) = self
-                .forward
-                .as_ref()
-                .filter(|forward| forward.visible() && forward.applies(&thread.target))
-            {
-                return Some(forward.frame(cols, rows));
-            }
             if let Some(participants) = &mut thread.participants {
                 return Some(participants.frame(
                     thread.target.source.destination(),
@@ -502,7 +525,7 @@ impl Overview {
                 && self
                     .forward
                     .as_ref()
-                    .is_none_or(|forward| !forward.in_flight() || forward.applies(&thread.target))
+                    .is_none_or(|form| !form.in_flight() || form.applies(Some(&thread.target)))
                 && thread
                     .result
                     .as_ref()
@@ -521,7 +544,11 @@ impl Overview {
             ));
         }
         let view = self.view.as_mut()?;
-        Some(view.frame(cols, rows, self.job.is_some()))
+        let can_compose = self
+            .inbox
+            .as_ref()
+            .is_some_and(|inbox| inbox.supports_direct_reply());
+        Some(view.frame(cols, rows, self.job.is_some(), can_compose))
     }
 }
 
@@ -875,7 +902,7 @@ impl View {
             .collect();
     }
 
-    fn frame(&mut self, cols: u16, rows: u16, loading: bool) -> String {
+    fn frame(&mut self, cols: u16, rows: u16, loading: bool, can_compose: bool) -> String {
         let title = if self.unread {
             "Chat · Unread"
         } else {
@@ -950,8 +977,9 @@ impl View {
         } else {
             "refresh"
         };
+        let compose = if can_compose { "n new chat · " } else { "" };
         frame.push(format!(
-            "Esc back · ↑↓ select · Enter open · u unread · r {reload}{older}"
+            "{compose}Esc back · ↑↓ select · Enter open · u unread · r {reload}{older}"
         ));
         let body = frame
             .into_iter()
@@ -975,6 +1003,43 @@ fn source_label(origin: &str) -> String {
 mod tests {
     use super::*;
     use remuda_core::{protocol::Response, workspace::inbox::InboxOp};
+
+    #[test]
+    fn new_chat_is_an_action_in_the_overview_only() {
+        struct Native;
+        impl Inbox for Native {
+            fn supports(&self, _: &Selection) -> bool {
+                true
+            }
+            fn request(&self, _: InboxOp) -> io::Result<Response> {
+                panic!("opening a draft cannot send");
+            }
+            fn supports_direct_reply(&self) -> bool {
+                true
+            }
+        }
+        let mut overview = Overview::new(Some(Arc::new(Native)));
+        overview.view = Some(View::default());
+        let keymap = Snapshot::default();
+        let event = |key| Event::Key(KeyEvent::from(key));
+        assert!(overview.frame(100, 24).unwrap().contains("n new chat"));
+        overview.handle(
+            &event(KeyCode::Char('n')),
+            &keymap,
+            || true,
+            || {
+                vec![Selection {
+                    name: "recipient".into(),
+                    instance: "current".into(),
+                    peer: Some("other".into()),
+                }]
+            },
+        );
+        let frame = overview.frame(100, 24).unwrap();
+        assert!(frame.contains("New Chat") && frame.contains("recipient"));
+        overview.handle(&event(KeyCode::Esc), &keymap, || true, Vec::new);
+        assert!(overview.frame(100, 24).unwrap().contains("n new chat"));
+    }
 
     #[test]
     fn leaving_a_pending_older_page_preserves_the_overview() {
