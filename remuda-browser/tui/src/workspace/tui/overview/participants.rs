@@ -1,7 +1,9 @@
 //! Read the roster held by the opened group's authenticated mailbox.
 
 use super::{plain_row, source_label, ThreadTarget};
-use remuda_client_core::inbox::{Failure, Inbox, Reply, Request, Selection, ThreadRoster};
+use remuda_client_core::inbox::{
+    Failure, Inbox, Reply, Request, Selection, ThreadRoster, TopicRoster,
+};
 use remuda_core::workspace::inbox::{GroupRecipient, InboxOp, RecipientRole, ThreadRemovalIntent};
 use std::{
     collections::BTreeSet,
@@ -91,6 +93,22 @@ impl Participants {
             .iter()
             .filter_map(|index| self.recipient(*index, origin))
             .collect()
+    }
+
+    fn topic_recipients(&self, origin: &str) -> Option<(u64, Vec<GroupRecipient>)> {
+        let roster = self.roster.as_ref()?.as_ref().ok()?;
+        let active = roster.active_group_recipients(origin);
+        (self.selected.is_some() && roster.can_manage && !active.is_empty())
+            .then_some((roster.revision, active))
+    }
+
+    pub(super) fn topic_roster(&self, origin: &str, parent_id: String) -> Option<TopicRoster> {
+        let (revision, active) = self.topic_recipients(origin)?;
+        Some(TopicRoster {
+            parent_id,
+            revision,
+            active,
+        })
     }
 
     fn can_invite(&self) -> bool {
@@ -219,6 +237,11 @@ impl Participants {
         };
         let footer = if self.can_invite() {
             format!("i invite · {footer}")
+        } else {
+            footer
+        };
+        let footer = if self.topic_recipients(origin).is_some() {
+            format!("n new topic · {footer}")
         } else {
             footer
         };

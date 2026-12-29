@@ -37,6 +37,7 @@ pub(super) struct Overview {
     reply: Option<ReplyDraft>,
     removal: Option<Removal>,
     chat: Option<Compose>,
+    topic: Option<Compose>,
     forward: Option<Compose>,
 }
 
@@ -103,6 +104,7 @@ impl Overview {
             reply: None,
             removal: None,
             chat: None,
+            topic: None,
             forward: None,
         }
     }
@@ -399,6 +401,65 @@ impl Overview {
         }
     }
 
+    fn topic_event(
+        &mut self,
+        event: &Event,
+        keymap: &Snapshot,
+        candidates: &mut impl FnMut() -> Vec<Selection>,
+    ) -> bool {
+        let (Some(inbox), Some(thread)) = (&self.inbox, &mut self.thread) else {
+            return false;
+        };
+        let from_thread = |form: &Compose| form.applies(Some(&thread.target));
+        if let Some(form) = self
+            .topic
+            .as_mut()
+            .filter(|form| from_thread(form) && form.visible())
+        {
+            if form.event(event, inbox, keymap, candidates) {
+                self.topic = None;
+            }
+            return true;
+        }
+        if !matches!(event, Event::Key(key) if key.kind == KeyEventKind::Press && key.modifiers.is_empty() && key.code == KeyCode::Char('n'))
+        {
+            return false;
+        }
+        if let Some(form) = self.topic.as_mut().filter(|form| from_thread(form)) {
+            form.show();
+            thread.participants = None;
+            return true;
+        }
+        if self.topic.as_ref().is_some_and(Compose::in_flight)
+            || self
+                .forward
+                .as_ref()
+                .is_some_and(|form| from_thread(form) && form.visible())
+            || self
+                .removal
+                .as_ref()
+                .is_some_and(|form| form.visible() && form.applies(&thread.target))
+        {
+            return false;
+        }
+        let Some(roster) = thread
+            .participants
+            .as_ref()
+            .filter(|participants| !participants.inviting())
+            .and_then(|participants| {
+                participants.topic_roster(
+                    thread.target.source.destination(),
+                    thread.group_parent()?.to_owned(),
+                )
+            })
+        else {
+            return false;
+        };
+        self.topic = Some(Compose::topic(thread.target.clone(), roster, candidates()));
+        thread.participants = None;
+        true
+    }
+
     fn compose_event(
         &mut self,
         event: &Event,
@@ -472,7 +533,8 @@ impl Overview {
                     .take()
                     .map_or_else(Vec::new, |snapshot| snapshot())
             };
-            if !self.removal_event(event)
+            if !self.topic_event(event, keymap, &mut current)
+                && !self.removal_event(event)
                 && !self.invitation_event(event, &mut current)
                 && !self.compose_event(event, keymap, current)
             {
@@ -506,7 +568,12 @@ impl Overview {
     }
 
     fn poll(&mut self) {
-        for compose in self.chat.iter_mut().chain(self.forward.iter_mut()) {
+        for compose in self
+            .chat
+            .iter_mut()
+            .chain(self.forward.iter_mut())
+            .chain(self.topic.iter_mut())
+        {
             compose.poll();
         }
         if let Some(reply) = &mut self.reply {
@@ -584,12 +651,13 @@ impl Overview {
     pub(super) fn frame(&mut self, cols: u16, rows: u16) -> Option<String> {
         self.poll();
         let target = self.thread.as_ref().map(|thread| &thread.target);
-        let form = if target.is_some() {
-            self.forward.as_ref()
-        } else {
-            self.chat.as_ref()
-        };
-        if let Some(form) = form.filter(|form| form.visible() && form.applies(target)) {
+        let form = self
+            .topic
+            .iter()
+            .chain(&self.forward)
+            .chain(&self.chat)
+            .find(|form| form.visible() && form.applies(target));
+        if let Some(form) = form {
             return Some(form.frame(cols, rows));
         }
         if let Some(thread) = &mut self.thread {
@@ -1206,6 +1274,10 @@ mod tests {
             true
         }
 
+        fn supports_direct_reply(&self) -> bool {
+            true
+        }
+
         fn supports_thread_roster(&self) -> bool {
             true
         }
@@ -1231,6 +1303,64 @@ mod tests {
         .unwrap();
         message.source = Some(InboxSource::local(source.to_owned()));
         message
+    }
+
+    #[test]
+    fn new_topic_uses_the_open_inbox_and_excludes_pending_participants() {
+        let (requests, call) = mpsc::channel();
+        let mut overview = Overview::new(Some(Arc::new(RosterConnection(requests))));
+        overview.view = Some(View::default());
+        let target = ThreadTarget {
+            source: InboxSource::local("origin-b".into()),
+            id: "thread".into(),
+        };
+        let mut thread = Thread::new(target);
+        thread.result = Some(Ok(Page {
+            messages: vec![
+                group_message("thread", "origin-a"),
+                group_message("reply", "origin-b"),
+            ],
+            ..Page::default()
+        }));
+        overview.thread = Some(thread);
+        let keymap = Snapshot::default();
+        let active = Selection {
+            name: "member".into(),
+            instance: "live".into(),
+            peer: Some("origin-b".into()),
+        };
+        let key = |overview: &mut Overview, code| {
+            overview.handle(
+                &Event::Key(KeyEvent::from(code)),
+                &keymap,
+                || true,
+                || vec![active.clone()],
+            );
+        };
+        key(&mut overview, KeyCode::Char('p'));
+        let (_, roster) = call
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        roster.send(Response::Value(serde_json::json!({"status":"ok","value":{
+            "revision":9,"can_manage":true,"members":[
+                {"session":"member","node":"origin-b","instance_id":"live"},
+                {"session":"pending","node":"origin-a","instance_id":"waiting","pending":true}
+            ]}
+        }).to_string())).unwrap();
+        let started = std::time::Instant::now();
+        while !overview.frame(100, 24).unwrap().contains("pending") {
+            assert!(started.elapsed() < std::time::Duration::from_secs(2));
+            std::thread::yield_now();
+        }
+        key(&mut overview, KeyCode::Char('n'));
+        let preview = overview.frame(100, 24).unwrap();
+        assert!(preview.contains("New Topic · origin-b"), "{preview}");
+        assert!(
+            preview.contains("To  member") && !preview.contains("pending"),
+            "{preview}"
+        );
+        key(&mut overview, KeyCode::Esc);
+        assert_eq!(overview.thread.as_ref().unwrap().target.id, "thread");
     }
 
     #[test]
