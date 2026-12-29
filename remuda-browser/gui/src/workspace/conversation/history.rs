@@ -538,12 +538,17 @@ impl Sources {
                 only_sources,
             },
         };
-        let page = WorkspaceHistory::load(inbox, &operation)?;
-        let any_available =
-            sources.accept_workspace_sources(&page, direction, resuming, selection.is_some());
-        let more = page.more_newer || sources.continuation.is_some();
+        let workspace = WorkspaceHistory::load_partial(inbox, &operation)?;
+        let available =
+            sources.accept_workspace_sources(&workspace, direction, resuming, selection.is_some());
+        let legacy = sources.fetch_matching(direction, inbox, selection, |source| {
+            workspace.coverage.get(source.destination()) == Some(&Coverage::Legacy)
+        });
+        let more = workspace.more_newer
+            || sources.continuation.is_some()
+            || legacy.as_ref().is_some_and(Batch::more_newer);
         sources.more_newer = more;
-        let page = page.into_page_with(|destination| {
+        let mut page = workspace.into_page_with(|destination| {
             selection.and_then(|_| {
                 sources
                     .stores
@@ -552,6 +557,11 @@ impl Sources {
                     .map(|store| store.source.clone())
             })
         });
+        let any_available = available || legacy.is_some();
+        if let Some(legacy) = legacy {
+            page.messages.extend(legacy.messages);
+            page.topics.extend(legacy.topics);
+        }
         let batch = (any_available || more).then_some(Batch {
             direction,
             messages: page.messages,
@@ -605,7 +615,7 @@ impl Sources {
                     store.availability = Availability::Ready;
                     any_available = true;
                 }
-                Coverage::Unchanged => {}
+                Coverage::Unchanged | Coverage::Legacy => {}
                 Coverage::Deferred => deferred.push(destination.clone()),
                 _ => {
                     store.availability =
@@ -625,13 +635,24 @@ impl Sources {
         inbox: &dyn Inbox,
         selection: Option<&Selection>,
     ) -> Option<Batch> {
+        self.fetch_matching(read.direction, inbox, selection, |_| true)
+    }
+
+    fn fetch_matching(
+        &mut self,
+        direction: Direction,
+        inbox: &dyn Inbox,
+        selection: Option<&Selection>,
+        eligible: impl Fn(&InboxSource) -> bool,
+    ) -> Option<Batch> {
         let outcomes = std::thread::scope(|scope| {
             let handles: Vec<_> = self
                 .stores
                 .iter()
                 .enumerate()
+                .filter(|(_, store)| eligible(&store.source))
                 .filter_map(|(index, store)| {
-                    let read = match read.direction {
+                    let read = match direction {
                         Direction::Recent => Read::recent(),
                         Direction::RefreshRecent => store.cursor.refresh_recent()?,
                         Direction::Older if store.cursor.has_older() => store.cursor.read(true),
@@ -662,7 +683,7 @@ impl Sources {
         let mut messages = Vec::new();
         let mut topics = Vec::new();
         let mut any_available = false;
-        if !read.is_refresh_recent() {
+        if direction != Direction::RefreshRecent {
             self.more_newer = false;
         }
         for (index, result) in outcomes {
@@ -679,7 +700,7 @@ impl Sources {
             }
         }
         any_available.then_some(Batch {
-            direction: read.direction,
+            direction,
             messages,
             topics,
             thread_unread_count: None,
@@ -1069,5 +1090,106 @@ mod tests {
         assert_eq!(batch.messages[0].message_id, "old");
         cursor.accept(&mut batch);
         assert!(!cursor.has_older());
+    }
+}
+
+#[cfg(test)]
+mod mixed_sources {
+    use super::*;
+    use remuda_core::{protocol::Response, workspace::inbox::InboxOp};
+    use std::{io, sync::Mutex};
+
+    #[derive(Default)]
+    struct Mixed(Mutex<Vec<(String, Option<u64>)>>);
+
+    fn message(text: &str) -> serde_json::Value {
+        serde_json::json!({
+            "message_id": "same", "thread_id": "same", "from": {"alias": "agent"},
+            "subject": "Subject", "created_at": "2026-12-23T02:00:00Z",
+            "text": text, "is_read": false
+        })
+    }
+
+    impl Inbox for Mixed {
+        fn request(&self, _: InboxOp) -> io::Result<Response> {
+            panic!("history must remain pinned");
+        }
+
+        fn supports(&self, _: &Selection) -> bool {
+            true
+        }
+
+        fn request_at(
+            &self,
+            source: &str,
+            op: InboxOp,
+            request_id: Option<&str>,
+        ) -> io::Result<Response> {
+            let InboxOp::History {
+                before_seq,
+                thread_id: None,
+                ..
+            } = op
+            else {
+                panic!("unexpected legacy read: {op:?}");
+            };
+            assert_eq!((source, request_id), ("legacy", None));
+            self.0.lock().unwrap().push((source.to_owned(), before_seq));
+            Ok(Response::Value(
+                serde_json::json!({
+                    "messages": [message("legacy")], "newest_seq": 10,
+                    "previous_before_seq": 5
+                })
+                .to_string(),
+            ))
+        }
+
+        fn workspace_inbox(&self, op: &WorkspaceInboxOp) -> io::Result<Response> {
+            let WorkspaceInboxOp::History {
+                direction, cursors, ..
+            } = op
+            else {
+                panic!("unexpected workspace read: {op:?}");
+            };
+            let expected = match direction {
+                HistoryDirection::Recent => 9,
+                HistoryDirection::Older => {
+                    assert_eq!(cursors["current"].before_seq, Some(9));
+                    assert_eq!(cursors["legacy"].before_seq, Some(5));
+                    7
+                }
+                _ => panic!("unexpected movement"),
+            };
+            Ok(Response::Value(serde_json::json!({
+                "messages": [{"source":"current","message":message("current")}],
+                "topics": [], "coverage": {"current":"ok","legacy":"legacy","slow":"unavailable"},
+                "default_home":"current",
+                "cursors":{"current":{"loaded":true,"before_seq":expected,"newest_seq":11}},
+                "more_newer": false
+            }).to_string()))
+        }
+    }
+
+    #[test]
+    fn history_keeps_the_modern_page_and_reads_only_the_legacy_source() {
+        let port = Mixed::default();
+        let (sources, initial) =
+            Sources::fetch_workspace(None, Read::recent(), &port, None).unwrap();
+        let read_older = sources.read(true);
+        let (_, older) = Sources::fetch_workspace(Some(sources), read_older, &port, None).unwrap();
+        for page in [initial.unwrap(), older.unwrap()] {
+            assert_eq!(page.messages.len(), 2);
+            assert!(page.messages.iter().all(|message| !message.is_read));
+            for name in ["current", "legacy"] {
+                assert!(page
+                    .messages
+                    .iter()
+                    .any(|message| message.storage_node() == Some(name) && message.text == name));
+            }
+        }
+        assert_eq!(
+            *port.0.lock().unwrap(),
+            [("legacy".into(), None), ("legacy".into(), Some(5))]
+        );
     }
 }
