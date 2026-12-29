@@ -31,11 +31,11 @@ use gpui_kit::{
     },
 };
 use inbox::{ConversationSources, Inbox, InboxSource, Message, Page, Request, ScopedRequest};
+use remuda_core::workspace::inbox::InboxOp;
 use remuda_workspace_policy::{
     DraftController, DraftFacts, DraftSnapshot, DraftTarget, ReviewExit, ReviewPresentation,
     ReviewStart,
 };
-use remuda_core::workspace::inbox::InboxOp;
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -607,7 +607,9 @@ impl WorkspaceConversation {
                     }
                 }
                 ConversationRequest::ScopedMail(mut request) => {
-                    let result = request.submit_forward(&*inbox, true);
+                    let result = request
+                        .submit_gui_removal(&*inbox)
+                        .unwrap_or_else(|| request.submit_forward(&*inbox, true));
                     ConversationReply::Mail(
                         request.request().clone(),
                         Some(Box::new(request)),
@@ -1244,6 +1246,12 @@ impl Conversation {
         }
         match result {
             Ok(inbox::Reply::Page(_)) => return false,
+            Ok(inbox::Reply::ParticipantRemoved) => {
+                self.pending_write = None;
+                self.unconfirmed = false;
+                self.roster.removal_saved();
+                self.notice = Some(Notice::Status("Participant removed".into()));
+            }
             Ok(inbox::Reply::ThreadRoster(roster)) => {
                 if request.is_write() {
                     self.pending_write = None;
@@ -2115,11 +2123,10 @@ impl LocalGui {
     pub(super) fn select_threads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_review();
         self.schedules.clear();
-        self.threads_view.unread_only =
-            remuda_workspace_policy::Navigation::Threads {
-                unread_only: self.threads_view.unread_only,
-            }
-            .choose();
+        self.threads_view.unread_only = remuda_workspace_policy::Navigation::Threads {
+            unread_only: self.threads_view.unread_only,
+        }
+        .choose();
         self.conversation.threads_visible = true;
         self.conversation.archive_visible = false;
         self.node_details_requested = false;
@@ -3066,23 +3073,23 @@ impl LocalGui {
                     }))
                     .when_some(state.pending_write.as_ref(), |pane, pending| {
                         let pending = pending.clone();
-                        let label = if pending.uses_forward_confirmation() {
+                        let label = if pending.uses_removal_confirmation() {
+                            "Check removal status"
+                        } else if pending.uses_forward_confirmation() {
                             "Check Forward status"
                         } else {
                             "Retry original message"
                         };
                         pane.child(
                             action_button("conversation-retry-send", label, false)
-                            .disabled(busy || !current)
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
+                                .disabled(busy || !current)
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     this.dispatch_conversation(
                                         ConversationRequest::ScopedMail(pending.clone()),
                                         window,
                                         cx,
                                     );
-                                },
-                            )),
+                                })),
                         )
                     })
                     .when(state.unconfirmed && state.pending_write.is_none(), |pane| {
