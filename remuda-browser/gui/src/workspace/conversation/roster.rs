@@ -57,26 +57,10 @@ impl Participants {
         if self.refresh || self.problem.is_some() {
             return None;
         }
-        let recipients: Vec<_> = self
+        let recipients = self
             .roster
             .as_ref()?
-            .members
-            .iter()
-            .filter(|member| !member.pending)
-            .filter_map(|member| {
-                Some(GroupRecipient {
-                    session: member.session.clone(),
-                    instance_id: member.instance_id.clone()?,
-                    node: Some(
-                        member
-                            .node
-                            .clone()
-                            .unwrap_or_else(|| source.destination().to_owned()),
-                    ),
-                    role: RecipientRole::To,
-                })
-            })
-            .collect();
+            .active_group_recipients(source.destination());
         (!recipients.is_empty()).then_some(recipients)
     }
 

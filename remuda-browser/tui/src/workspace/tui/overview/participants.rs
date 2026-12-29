@@ -2,7 +2,7 @@
 
 use super::{plain_row, source_label, ThreadTarget};
 use remuda_client_core::inbox::{Failure, Inbox, Reply, Request, ThreadRoster};
-use remuda_core::workspace::inbox::{GroupRecipient, InboxOp, RecipientRole};
+use remuda_core::workspace::inbox::{GroupRecipient, InboxOp};
 use std::{
     collections::BTreeSet,
     sync::{mpsc, Arc},
@@ -54,20 +54,16 @@ impl Participants {
     }
 
     fn recipient(&self, index: usize, origin: &str) -> Option<GroupRecipient> {
-        let member = self.roster.as_ref()?.as_ref().ok()?.members.get(index)?;
-        if member.pending {
-            return None;
+        let mut recipient = self
+            .roster
+            .as_ref()?
+            .as_ref()
+            .ok()?
+            .reply_recipient_at(index, origin)?;
+        if recipient.node.as_deref() == Some(origin) {
+            recipient.node = None;
         }
-        Some(GroupRecipient {
-            session: member.session.clone(),
-            instance_id: member.instance_id.clone()?,
-            node: member
-                .node
-                .as_ref()
-                .filter(|node| node.as_str() != origin)
-                .cloned(),
-            role: RecipientRole::To,
-        })
+        Some(recipient)
     }
 
     pub(super) fn toggle_recipient(&mut self, origin: &str) {
