@@ -6448,7 +6448,7 @@ dependencies = [
 [[package]]
 name = "portable-pty"
 version = "0.9.0"
-source = "git+https://github.com/warmblood-kr/remuda.git?rev=083058a375eb99348880c1e9e0cd760c94fc4a79#083058a375eb99348880c1e9e0cd760c94fc4a79"
+source = "git+https://github.com/warmblood-kr/remuda.git?rev=d256628dbaebf403136f85d40bb1e6b6cbe2c76f#d256628dbaebf403136f85d40bb1e6b6cbe2c76f"
 dependencies = [
  "anyhow",
  "bitflags 1.3.2",
@@ -7132,7 +7132,7 @@ dependencies = [
 [[package]]
 name = "remuda-client-core"
 version = "0.1.0"
-source = "git+https://github.com/warmblood-kr/remuda.git?rev=083058a375eb99348880c1e9e0cd760c94fc4a79#083058a375eb99348880c1e9e0cd760c94fc4a79"
+source = "git+https://github.com/warmblood-kr/remuda.git?rev=d256628dbaebf403136f85d40bb1e6b6cbe2c76f#d256628dbaebf403136f85d40bb1e6b6cbe2c76f"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
@@ -7151,7 +7151,7 @@ dependencies = [
 [[package]]
 name = "remuda-core"
 version = "0.1.0"
-source = "git+https://github.com/warmblood-kr/remuda.git?rev=083058a375eb99348880c1e9e0cd760c94fc4a79#083058a375eb99348880c1e9e0cd760c94fc4a79"
+source = "git+https://github.com/warmblood-kr/remuda.git?rev=d256628dbaebf403136f85d40bb1e6b6cbe2c76f#d256628dbaebf403136f85d40bb1e6b6cbe2c76f"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -7162,7 +7162,7 @@ dependencies = [
 [[package]]
 name = "remuda-node"
 version = "0.1.0"
-source = "git+https://github.com/warmblood-kr/remuda.git?rev=083058a375eb99348880c1e9e0cd760c94fc4a79#083058a375eb99348880c1e9e0cd760c94fc4a79"
+source = "git+https://github.com/warmblood-kr/remuda.git?rev=d256628dbaebf403136f85d40bb1e6b6cbe2c76f#d256628dbaebf403136f85d40bb1e6b6cbe2c76f"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
@@ -9142,7 +9142,7 @@ dependencies = [
 [[package]]
 name = "vt100"
 version = "0.16.2"
-source = "git+https://github.com/warmblood-kr/remuda.git?rev=083058a375eb99348880c1e9e0cd760c94fc4a79#083058a375eb99348880c1e9e0cd760c94fc4a79"
+source = "git+https://github.com/warmblood-kr/remuda.git?rev=d256628dbaebf403136f85d40bb1e6b6cbe2c76f#d256628dbaebf403136f85d40bb1e6b6cbe2c76f"
 dependencies = [
  "itoa",
  "unicode-width 0.2.2",
