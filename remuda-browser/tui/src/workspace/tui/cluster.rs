@@ -874,7 +874,7 @@ impl ClusterUi {
         use remuda_client_core::inbox::Selection;
         let mut candidates = Vec::new();
         if self.sessions.is_current() {
-            candidates.extend(super::overview::forward::local_candidates(
+            candidates.extend(super::overview::compose::local_candidates(
                 self.sessions.rows(),
                 self.local_fingerprint.as_deref(),
             ));
