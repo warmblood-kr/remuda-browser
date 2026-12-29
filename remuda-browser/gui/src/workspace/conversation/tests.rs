@@ -35,7 +35,10 @@ impl Inbox for Fixture {
             InboxOp::ButlerTaskResult { .. } => panic!("unexpected tunnel result lookup"),
             InboxOp::ScheduledMail { .. } => panic!("unexpected schedule request"),
             InboxOp::SessionInbox { .. } => panic!("unexpected session inbox request"),
-            InboxOp::DirectReply { .. } | InboxOp::GuardedGroupReply { .. } | InboxOp::ScopedForward { .. } => {
+            InboxOp::DirectReply { .. }
+            | InboxOp::GuardedGroupReply { .. }
+            | InboxOp::GuardedThreadRemove { .. }
+            | InboxOp::ScopedForward { .. } => {
                 panic!("unexpected guarded inbox request")
             }
             InboxOp::ThreadRoster { .. }

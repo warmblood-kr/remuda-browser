@@ -2,7 +2,7 @@
 
 use super::{plain_row, source_label, ThreadTarget};
 use remuda_client_core::inbox::{Failure, Inbox, Reply, Request, ThreadRoster};
-use remuda_core::workspace::inbox::{GroupRecipient, InboxOp};
+use remuda_core::workspace::inbox::{GroupRecipient, InboxOp, RecipientRole, ThreadRemovalIntent};
 use std::{
     collections::BTreeSet,
     sync::{mpsc, Arc},
@@ -91,6 +91,24 @@ impl Participants {
             .collect()
     }
 
+    pub(super) fn removal_intent(&self, origin: &str) -> Option<ThreadRemovalIntent> {
+        let roster = self.roster.as_ref()?.as_ref().ok()?;
+        if !roster.can_manage || !self.marked.is_empty() {
+            return None;
+        }
+        let member = roster.members.get(self.selected?)?;
+        Some(ThreadRemovalIntent {
+            revision: roster.revision,
+            pending: member.pending,
+            recipient: GroupRecipient {
+                node: member.node.clone().filter(|node| node != origin),
+                session: member.session.clone(),
+                instance_id: member.instance_id.clone()?,
+                role: RecipientRole::To,
+            },
+        })
+    }
+
     pub(super) fn frame(&mut self, origin: &str, width: usize, height: usize) -> String {
         if self.roster.is_none() {
             self.roster = match self.answer.try_recv() {
@@ -143,6 +161,11 @@ impl Participants {
             0 => "↑↓ scroll · Esc thread".into(),
             1 => "Enter reply to participant · Space select · Esc thread".into(),
             count => format!("Enter reply to {count} participants · Space toggle · Esc thread"),
+        };
+        let footer = if self.removal_intent(origin).is_some() {
+            format!("d remove · {footer}")
+        } else {
+            footer
         };
         let title = format!("Participants · {}", source_label(origin));
         let body = [title]
