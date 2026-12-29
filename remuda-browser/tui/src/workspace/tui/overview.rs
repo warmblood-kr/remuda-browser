@@ -1,6 +1,7 @@
 //! Chat over the connected daemon's shared Inbox History.
 
 pub(super) mod compose;
+mod invite;
 mod participants;
 mod removal;
 mod reply;
@@ -172,11 +173,65 @@ impl Overview {
         false
     }
 
+    fn invitation_event(
+        &mut self,
+        event: &Event,
+        candidates: impl FnOnce() -> Vec<Selection>,
+    ) -> bool {
+        let (Some(thread), Some(inbox)) = (&mut self.thread, &self.inbox) else {
+            return false;
+        };
+        let Some(participants) = &mut thread.participants else {
+            return false;
+        };
+        let Event::Key(key) = event else { return false };
+        if key.kind != KeyEventKind::Press || !key.modifiers.is_empty() {
+            return false;
+        }
+        if let Some(picker) = participants.invite() {
+            match key.code {
+                KeyCode::Esc => participants.close_invite(),
+                KeyCode::Up => picker.move_selection(false),
+                KeyCode::Down => picker.move_selection(true),
+                KeyCode::Enter => {
+                    if let Some(recipient) = picker.recipient(candidates()) {
+                        if let Some(parent) = thread
+                            .group_message()
+                            .and_then(|message| Parent::group(&thread.target, message))
+                            .and_then(|parent| parent.inviting(recipient))
+                        {
+                            thread.participants = None;
+                            self.reply = Some(ReplyDraft::prepare(parent, inbox));
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return true;
+        }
+        if key.code == KeyCode::Char('i')
+            && !self
+                .reply
+                .as_ref()
+                .is_some_and(ReplyDraft::holds_submission)
+            && !self.removal.as_ref().is_some_and(Removal::holds_request)
+        {
+            participants.start_invite(thread.target.source.destination(), candidates());
+            return participants.invite().is_some();
+        }
+        false
+    }
+
     fn removal_event(&mut self, event: &Event) -> bool {
         let (Some(thread), Some(inbox)) = (&mut self.thread, &self.inbox) else {
             return false;
         };
-        if thread.participants.is_none() || !inbox.supports_direct_reply() {
+        if thread
+            .participants
+            .as_ref()
+            .is_none_or(Participants::inviting)
+            || !inbox.supports_direct_reply()
+        {
             return false;
         }
         let Event::Key(key) = event else { return false };
@@ -411,7 +466,16 @@ impl Overview {
         candidates: impl FnOnce() -> Vec<Selection>,
     ) -> bool {
         if self.active() {
-            if !self.removal_event(event) && !self.compose_event(event, keymap, candidates) {
+            let mut candidates = Some(candidates);
+            let mut current = || {
+                candidates
+                    .take()
+                    .map_or_else(Vec::new, |snapshot| snapshot())
+            };
+            if !self.removal_event(event)
+                && !self.invitation_event(event, &mut current)
+                && !self.compose_event(event, keymap, current)
+            {
                 self.event(event, keymap);
             }
         } else if matches!(event, Event::Key(key) if shortcut(*key)) && can_open() {
