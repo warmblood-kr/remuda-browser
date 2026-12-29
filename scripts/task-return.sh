@@ -24,61 +24,34 @@ for _ in $(seq 70); do [[ -S "$REMUDA_RUNTIME_DIR/remuda/$S.sock" ]] && break; s
 isolated_env_check_daemon
 r cluster init --no-listen >/dev/null
 r -e 'remuda._butler_argv={"/bin/sh","-c","sleep 450"};remuda._butler_skip_relay=true;remuda._butler_readiness_timeout=1;remuda.exec("butler");remuda._butler_agent_builders.codex=function() return {"/bin/sh","-c","sleep 450"} end' >/dev/null
-task() { r butler task "$@"; }
-ticket() { task browse | sed -n 's/.*"start_ticket":"\([[:alnum:]]*\)".*/\1/p'; }
-run_for() { r -e "return remuda.butler.task_roles.db():query([[SELECT id FROM task_runs WHERE task=? AND role=? ORDER BY rowid DESC]],{'$1','$2'})[1].id"; }
-member() {
- r -e "local a=remuda.butler.task_execution.verified('$1','$2','$3');local m=remuda.butler.task_space;return m.cli(remuda.cli.parse(m.spec,{$4}),{tag='member',id=a.member,instance_id=a.instance})"
-}
-key=$(ticket)
-id=$(task begin "$key" codex 'Summer report')
-writer=$(run_for "$id" assistant)
-entry=$(r -e 'return remuda._butler_new_ulid()')
-task record "$id" "$entry" 'Choose a color' >/dev/null
-task invite "$id" "$entry" assistant "$writer" >/dev/null
-member "$id" assistant "$writer" "'take','$id','$entry','$writer'" >/dev/null
-member "$id" assistant "$writer" "'answer','$id','$entry','$writer','Blue meadow'" >/dev/null
-decision=$(r -e 'return remuda._butler_new_ulid()')
-task adopt "$id" "$decision" "$entry" "$writer" - 'Calendar confirmed' >/dev/null
-task browse "$id" | grep -q 'Calendar confirmed'
-snapshot() {
- r -e 'local db=remuda.butler.task_roles.db()
- local counts={}
- for _,name in ipairs({"task_runs","task_starts","simple_inbox","task_work_starts","task_questions","task_blockers","task_reviews","task_decisions"}) do
-   counts[#counts+1]=db:query("SELECT count(*) AS n FROM "..name,{})[1].n
+cat > "$T/reply.lua" <<'LUA'
+local db=remuda.butler.task_roles.db()
+local rows=assert(db:query([[SELECT s.task,r.assignment,t.alias,t.id FROM task_starts s JOIN task_roles r ON s.task=r.task JOIN task_runs t ON t.task=r.task AND t.role=r.role WHERE r.role='assistant' AND s.request='Summer report']],{}))
+assert(#rows==1)
+local a=rows[1]
+local agent=remuda.butler.task_execution.verified(a.task,'assistant',a.id)
+assert(agent)
+local m=assert(remuda._butler_reply(a.alias,a.assignment,'Blue meadow'):match('^queued (%S+)'))
+remuda._synthetic={message=m,task=a.task,assignment=a.assignment,run=a.id}
+assert(remuda._butler_operator_inbox.task_reply(a.assignment,m).text=="Blue meadow")
+LUA
+"$app" >"$T/window.log" 2>&1 &
+pid=$!
+rc=0
+"$probe" "$pid" "$T/frame.png" "$REMUDA_BIN" "$T/reply.lua" || rc=$?
+kill "$pid" 2>/dev/null || true
+wait "$pid" || true
+if [[ $rc != 0 ]]; then exit "$rc"; fi
+r -e 'local db=remuda.butler.task_roles.db()
+ local a=assert(remuda._synthetic)
+ for _,name in ipairs({"task_starts","task_runs","task_decisions","task_sources"}) do
+   assert(db:query("SELECT count(*) AS n FROM "..name,{})[1].n==1,name)
  end
- return table.concat(counts,",")'
-}
-before_reads=$(snapshot)
-inspect() {
-  [[ $(snapshot) == "$before_reads" ]]
-  r -e "local db=remuda.butler.task_roles.db()
-    local rows=db:query([[SELECT d.reason,r.answer FROM task_decisions d JOIN task_reviews r
-      ON d.task=r.task AND d.entry=r.entry AND d.run=r.run
-      WHERE d.task=? AND d.ticket=? AND d.run=? AND d.entry=?]],{'$id','$decision','$writer','$entry'})
-    assert(#rows==1 and rows[1].reason=='Calendar confirmed' and rows[1].answer=='Blue meadow')
-    assert(#remuda.ls()==$1)"
-}
-observe() {
-  "$app" >"$T/window.log" 2>&1 &
-  local pid=$! rc=0
-  "$probe" "$pid" "$T/frame.png" || rc=$?
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" || true
-  return "$rc"
-}
-echo "Before: runs, starts, inbox, work starts, questions, blockers, reviews, decisions = $before_reads"
-live=$(r -e "return #remuda.ls()")
-observe
-inspect "$live"
-echo "Initial view unchanged, live=$live"
-r stop -f
-wait "$ISOLATED_DAEMON_PID" || true
-r daemon >"$T/restart.log" 2>&1 &
-ISOLATED_DAEMON_PID=$!
-for _ in $(seq 70); do [[ -S "$REMUDA_RUNTIME_DIR/remuda/$S.sock" ]] && break; sleep 0.1; done
-isolated_env_check_daemon
-echo "Isolated daemon restarted; Browser first"
-observe
-inspect 0
-echo "Same decision, answer and reason; after=$(snapshot); live=0"
+ local row=assert(db:query([[SELECT d.reason,s.body FROM task_sources s
+ JOIN task_decisions d ON d.task=s.task AND d.ticket=s.ticket
+ JOIN task_runs t ON t.task=s.task JOIN task_roles r ON r.task=s.task AND r.role=t.role
+ WHERE s.task=? AND s.assignment=? AND s.message=? AND r.assignment=s.assignment
+ AND s.author=r.original AND t.id=?]],{a.task,a.assignment,a.message,a.run})[1])
+ assert(row.reason=="Calendar confirmed" and row.body=="Blue meadow")
+ assert(#remuda.ls()==2)'
+echo "Verified one start, one run, one exact Inbox source and one matching decision. No extra sessions."
