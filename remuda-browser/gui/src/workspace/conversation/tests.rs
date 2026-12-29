@@ -5134,3 +5134,159 @@ fn conversation_labels_use_known_node_aliases_without_guessing_collisions(cx: &m
         assert_eq!(gui.conversation_node_label("node-unknown"), "node-unknown");
     });
 }
+
+
+#[gpui::test]
+fn chosen_thread_recipients_and_mentions_keep_exact_roles_through_guard(cx: &mut TestAppContext) {
+    use remuda_core::workspace::inbox::{GroupRecipient, GroupReplyAction, GroupReplySubsetIntent, RecipientRole};
+
+    struct ExplicitInbox(Arc<Mutex<Vec<Vec<GroupRecipient>>>>);
+
+    impl Inbox for ExplicitInbox {
+        fn supports(&self, _: &Selection) -> bool {
+            true
+        }
+
+        fn supports_direct_reply(&self) -> bool {
+            true
+        }
+
+        fn routes(&self) -> io::Result<inbox::InboxRoutes> {
+            Ok(inbox::InboxRoutes {
+                local_home: Some("home".into()),
+                ..Default::default()
+            })
+        }
+
+        fn request(&self, _: InboxOp) -> io::Result<Response> {
+            panic!("expected a pinned Inbox");
+        }
+
+        fn request_at(&self, source: &str, op: InboxOp, _: Option<&str>) -> io::Result<Response> {
+            assert_eq!(source, "home");
+            let value = match op {
+                InboxOp::History { .. } => json!({
+                    "messages":[{"message_id":"root","thread_id":"root","subject":"Topic",
+                        "created_at":"2026-12-07T00:01:00Z","text":"first","is_read":true,
+                        "from":{"alias":"operator","kind":"operator","host":"local","id":"operator-id"},
+                        "recipients":[{"role":"to","address":{"alias":"active","kind":"session",
+                            "host":"local","session":"active","instance_id":"active-instance"}}]}],
+                    "newest_seq":1
+                }),
+                InboxOp::ThreadRoster { .. } => json!({"revision":1,"can_manage":true,"members":[
+                    {"session":"active","instance_id":"active-instance"}]}),
+                _ => panic!("unexpected direct Inbox request {op:?}"),
+            };
+            Ok(Response::Value(value.to_string()))
+        }
+
+        fn workspace_inbox(&self, op: &inbox::WorkspaceInboxOp) -> io::Result<Response> {
+            let inbox::WorkspaceInboxOp::Scoped {
+                source,
+                operation:
+                    InboxOp::GuardedGroupReply {
+                        target,
+                        action: GroupReplyAction::ExplicitRecipients { recipients, intent },
+                    },
+                request_id,
+            } = op
+            else {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "legacy read fixture",
+                ));
+            };
+            assert_eq!(source.as_deref(), Some("home"));
+            assert_eq!(
+                (
+                    &*target.thread_id,
+                    &*target.message_id,
+                    &*target.operator_id
+                ),
+                ("root", "root", "operator-id")
+            );
+            let value = match intent {
+                GroupReplySubsetIntent::Prepare => {
+                    assert!(request_id.is_none());
+                    json!({"explicit_group":"ready","audience":"reviewed"})
+                }
+                GroupReplySubsetIntent::Submit { audience, .. } => {
+                    assert!(request_id.is_some());
+                    assert_eq!(audience, "reviewed");
+                    self.0.lock().unwrap().push(recipients.clone());
+                    json!({"explicit_group":"confirmed","message_id":"saved"})
+                }
+                _ => panic!("unexpected confirmation"),
+            };
+            Ok(Response::Value(
+                json!({"status":"ok","value":value}).to_string(),
+            ))
+        }
+    }
+
+    let writes = Arc::new(Mutex::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut gui = LocalGui::new();
+        gui.catalog_state.sessions.replace(
+            ["active", "invite", "observer"]
+                .into_iter()
+                .map(|name| Session {
+                    name: name.into(),
+                    instance_id: Some(format!("{name}-instance")),
+                    recovery_id: None,
+                    alive: true,
+                    unavailable: false,
+                    mouse_tracking: false,
+                    decoration: None,
+                    leader: None,
+                    remote_leader: None,
+                })
+                .collect(),
+        );
+        gui.conversation = WorkspaceConversation::with_inbox(ExplicitInbox(writes.clone()));
+        gui
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(820.)));
+    click(cx, "local-threads-tab");
+    wait_for_layout(&view, cx, "overview-thread-home-root");
+    click(cx, "overview-thread-home-root");
+    wait_for_layout(&view, cx, "group-reply-all");
+    set_draft(&view, cx, "Selected To and CC");
+    click(cx, "conversation-more");
+    wait_for_layout(&view, cx, "conversation-participants");
+    click(cx, "conversation-participants");
+    wait_for_layout(&view, cx, "thread-choose-recipients");
+    click(cx, "thread-choose-recipients");
+    wait_for_layout(&view, cx, "group-recipient-1-To");
+    click(cx, "group-recipient-1-To");
+    click(cx, "group-recipient-2-CC");
+    click(cx, "conversation-send");
+    wait_for(&view, cx, |gui| {
+        !gui.conversation.mail_pending && writes.lock().unwrap().len() == 1
+    });
+    click(cx, "thread-participants-close");
+    click(cx, "conversation-draft");
+    cx.simulate_input("Please join @obs");
+    wait_for_layout(&view, cx, "mention-recipient-0");
+    click(cx, "mention-recipient-0");
+    click(cx, "conversation-send");
+    wait_for(&view, cx, |gui| {
+        !gui.conversation.mail_pending && writes.lock().unwrap().len() == 2
+    });
+
+    let addresses = writes.lock().unwrap();
+    let roles = |index: usize| {
+        addresses[index]
+            .iter()
+            .map(|entry| (entry.session.as_str(), entry.role))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        roles(0),
+        [
+            ("invite", RecipientRole::To),
+            ("observer", RecipientRole::Cc)
+        ]
+    );
+    assert_eq!(roles(1), [("observer", RecipientRole::To)]);
+}

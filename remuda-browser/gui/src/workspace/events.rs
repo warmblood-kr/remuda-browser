@@ -484,7 +484,8 @@ impl Notifications {
         self.active = Some(receiver);
         std::thread::spawn(move || {
             let Some(inbox) = inbox else { return };
-            if poll_workspace_chat(inbox.as_ref(), &mail_cursors, &unread, deferred, &sender) {
+            let cursors = reply_cursors(&mail_cursors, &unread);
+            if poll_workspace_chat(inbox.as_ref(), &cursors, deferred, &sender) {
                 return;
             }
             let mailboxes = discover.and_then(|peers| {
@@ -497,37 +498,20 @@ impl Notifications {
                     return;
                 }
             }
-            for source in mailboxes.unwrap_or(mailboxes_from_previous_poll) {
-                let operation = InboxOp::ReplyEvents {
-                    after_seq: mail_cursors.get(source.destination()).copied(),
-                    watched: unread
-                        .iter()
-                        .filter(|(node, _)| node == source.destination())
-                        .map(|(_, id)| id.clone())
-                        .take(128)
-                        .collect(),
-                };
-                if let Ok(Response::Value(json)) =
-                    inbox.request_at(source.destination(), operation, None)
-                {
-                    if let Ok(page) = serde_json::from_str(&json) {
-                        if sender.send(Update::Chat(source, page)).is_err() {
-                            return;
-                        }
-                    }
-                }
-            }
+            read_legacy_reply_events(
+                inbox.as_ref(),
+                mailboxes.unwrap_or(mailboxes_from_previous_poll),
+                &cursors,
+                &sender,
+            );
         });
     }
 }
 
-fn poll_workspace_chat(
-    inbox: &dyn Inbox,
+fn reply_cursors(
     after: &HashMap<String, u64>,
     unread: &HashSet<(String, String)>,
-    deferred: Vec<String>,
-    sender: &mpsc::Sender<Update>,
-) -> bool {
+) -> BTreeMap<String, ReplyCursor> {
     let mut cursors: BTreeMap<_, _> = after
         .iter()
         .map(|(source, seq)| {
@@ -546,12 +530,46 @@ fn poll_workspace_chat(
             watched.push(message.clone());
         }
     }
+    cursors
+}
+
+fn read_legacy_reply_events(
+    inbox: &dyn Inbox,
+    sources: impl IntoIterator<Item = InboxSource>,
+    cursors: &BTreeMap<String, ReplyCursor>,
+    sender: &mpsc::Sender<Update>,
+) {
+    for source in sources {
+        let cursor = cursors
+            .get(source.destination())
+            .cloned()
+            .unwrap_or_default();
+        let operation = InboxOp::ReplyEvents {
+            after_seq: cursor.after_seq,
+            watched: cursor.watched,
+        };
+        if let Ok(Response::Value(json)) = inbox.request_at(source.destination(), operation, None) {
+            if let Ok(page) = serde_json::from_str(&json) {
+                if sender.send(Update::Chat(source, page)).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn poll_workspace_chat(
+    inbox: &dyn Inbox,
+    cursors: &BTreeMap<String, ReplyCursor>,
+    deferred: Vec<String>,
+    sender: &mpsc::Sender<Update>,
+) -> bool {
     let resuming = !deferred.is_empty();
     let operation = WorkspaceInboxOp::ReplyEvents {
-        cursors,
+        cursors: cursors.clone(),
         only_sources: resuming.then_some(deferred),
     };
-    let response = match WorkspaceReplyEvents::<ReplyPage>::load(inbox, &operation) {
+    let response = match WorkspaceReplyEvents::<ReplyPage>::load_partial(inbox, &operation) {
         Ok(response) => response,
         Err(error) if error.kind() == io::ErrorKind::Unsupported => {
             let _ = sender.send(Update::MailContinuation(Vec::new()));
@@ -559,7 +577,8 @@ fn poll_workspace_chat(
         }
         Err(_) => return true,
     };
-    if !resuming && sender.send(Update::Mailboxes(response.sources())).is_err() {
+    let sources = response.sources();
+    if !resuming && sender.send(Update::Mailboxes(sources.clone())).is_err() {
         return true;
     }
     let deferred = response
@@ -568,12 +587,17 @@ fn poll_workspace_chat(
         .filter(|(_, status)| **status == Coverage::Deferred)
         .map(|(source, _)| source.clone())
         .collect();
+    let legacy = sources
+        .into_iter()
+        .filter(|source| response.coverage.get(source.destination()) == Some(&Coverage::Legacy))
+        .collect::<Vec<_>>();
     if sender.send(Update::MailContinuation(deferred)).is_ok() {
         for (source, page) in response.into_pages() {
             if sender.send(Update::Chat(source, page)).is_err() {
-                break;
+                return true;
             }
         }
+        read_legacy_reply_events(inbox, legacy, cursors, sender);
     }
     true
 }
@@ -1238,8 +1262,10 @@ mod workspace_reply_tests {
         let (sender, receiver) = mpsc::channel();
         assert!(poll_workspace_chat(
             &Mailboxes,
-            &HashMap::from([("a".into(), 9)]),
-            &HashSet::from([("a".into(), "one".into()), ("b".into(), "two".into())]),
+            &reply_cursors(
+                &HashMap::from([("a".into(), 9)]),
+                &HashSet::from([("a".into(), "one".into()), ("b".into(), "two".into())]),
+            ),
             Vec::new(),
             &sender
         ));
@@ -1253,6 +1279,83 @@ mod workspace_reply_tests {
             matches!(receiver.recv().unwrap(), Update::Chat(source, page)
             if source.destination() == "a" && page.after_seq == 12 && page.resolved == ["one"])
         );
+        assert!(receiver.try_recv().is_err());
+    }
+}
+
+#[cfg(test)]
+mod mixed_reply_poll_tests {
+    use super::*;
+    use remuda_client_core::inbox::Selection;
+    use serde_json::json;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Mixed(Mutex<Vec<String>>);
+
+    impl Inbox for Mixed {
+        fn supports(&self, _: &Selection) -> bool {
+            true
+        }
+
+        fn request(&self, _: InboxOp) -> io::Result<Response> {
+            panic!("a ReplyEvents read requires a source");
+        }
+
+        fn request_at(&self, source: &str, op: InboxOp, id: Option<&str>) -> io::Result<Response> {
+            self.0.lock().unwrap().push(source.to_owned());
+            assert_eq!(source, "old");
+            assert_eq!(id, None);
+            assert!(matches!(
+                op,
+                InboxOp::ReplyEvents { after_seq: Some(7), watched } if watched == ["shared"]
+            ));
+            Ok(Response::Value(
+                json!({"events": [], "after_seq": 8, "resolved": ["shared"]}).to_string(),
+            ))
+        }
+
+        fn workspace_inbox(&self, op: &WorkspaceInboxOp) -> io::Result<Response> {
+            assert!(matches!(
+                op, WorkspaceInboxOp::ReplyEvents { cursors, .. }
+                    if cursors["old"].after_seq == Some(7) && cursors["current"].after_seq == Some(2)
+            ));
+            Ok(Response::Value(
+                json!({"coverage":{"old":"legacy","current":"ok","slow":"deferred","denied":"denied"},
+                    "default_home":"current",
+                    "pages":[{"source":"current","value":{"events":[],"after_seq":3,"resolved":["shared"]}}]
+                }).to_string(),
+            ))
+        }
+    }
+
+    #[test]
+    fn mixed_reply_poll_keeps_modern_results_and_only_reads_the_legacy_source_directly() {
+        let inbox = Mixed::default();
+        let (sender, receiver) = mpsc::channel();
+        assert!(poll_workspace_chat(
+            &inbox,
+            &reply_cursors(
+                &HashMap::from([("old".into(), 7), ("current".into(), 2)]),
+                &HashSet::from([
+                    ("old".into(), "shared".into()),
+                    ("current".into(), "shared".into()),
+                ]),
+            ),
+            Vec::new(),
+            &sender
+        ));
+        assert_eq!(*inbox.0.lock().unwrap(), ["old"]);
+        assert!(matches!(receiver.recv().unwrap(), Update::Mailboxes(_)));
+        assert!(
+            matches!(receiver.recv().unwrap(), Update::MailContinuation(sources) if sources == ["slow"])
+        );
+        for (destination, sequence) in [("current", 3), ("old", 8)] {
+            assert!(matches!(
+                receiver.recv().unwrap(), Update::Chat(source, page)
+                if source.destination() == destination && page.after_seq == sequence && page.resolved == ["shared"]
+            ));
+        }
         assert!(receiver.try_recv().is_err());
     }
 }
